@@ -22,7 +22,7 @@ test('unconfigured Firebase fails closed while R2 is checked independently', asy
   assert.deepEqual(await health.json(), {
     service: 'ninjaclips-api', configured: false, r2: 'connected', testMediaEnabled: false, uploadsEnabled: false,
   });
-  assert.deepEqual(calls, [{ Bucket: 'ninjaclips-videos' }]);
+  assert.deepEqual(calls, [{ Bucket: 'ninjaclips-videos', Prefix: 'test/', MaxKeys: 1 }]);
   assert.equal((await fetch(base + '/auth/config')).status, 503);
   assert.equal((await fetch(base + '/v1/feed')).status, 503);
 });

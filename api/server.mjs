@@ -3,7 +3,7 @@ import cors from 'cors';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
-import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -49,6 +49,8 @@ function createStorage(env) {
   }
   return new S3Client({
     region: 'auto',
+    forcePathStyle: true,
+    maxAttempts: 2,
     endpoint: env.R2_ENDPOINT,
     credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
   });
@@ -62,11 +64,12 @@ export function createApi({
   let r2Status = storage ? 'checking' : 'unconfigured';
 
   if (storage) {
-    storage.send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: AbortSignal.timeout(8000) })
+    storage.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: 'test/', MaxKeys: 1 }), { abortSignal: AbortSignal.timeout(15000) })
       .then(() => { r2Status = 'connected'; })
       .catch(error => {
-        r2Status = 'unreachable';
         const status = error?.$metadata?.httpStatusCode;
+        r2Status = status === 401 || status === 403 ? 'access-denied'
+          : status === 404 ? 'bucket-not-found' : 'unreachable';
         console.error('NinjaClips R2 read-only bucket check failed.' + (status ? ` HTTP ${status}.` : ''));
       });
   }
