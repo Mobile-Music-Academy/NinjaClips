@@ -12,9 +12,9 @@ firebase deploy --project ninjaclips --only firestore:rules
 
 The browser uses the API for private data. Firestore Security Rules deny all direct client reads and writes. Apply these rules only to the dedicated NinjaClips project.
 
-## Render backend
+## API configuration
 
-The frontend at `ninjaclips.onrender.com` fetches its public Firebase web configuration from `ninjaclips-api.onrender.com/auth/config`. Set these variables on the API service:
+The frontend at `ninjaclips.onrender.com` fetches its public Firebase web configuration from `https://ninjaclips-api-luz6n6cshq-bq.a.run.app/auth/config` (Cloud Run). Set these variables on the API service:
 
 | Variable | Setting |
 | --- | --- |
@@ -48,6 +48,6 @@ npm --prefix api ci
 firebase emulators:exec --project demo-ninjaclips --only auth,firestore 'npm --prefix api test'
 ```
 
-Check `/health` on the API. `r2: connected` confirms a successful read-only bucket check from Render. It does not verify object writes or playback. Both the health response and checkout should show student uploads disabled.
+Check `/health` on the API. `r2: connected` confirms a successful read-only bucket check from the API. It does not verify object writes or playback. Both the health response and checkout should show student uploads disabled.
 
 With separate adult-owned test accounts, verify that the user can request approval and that Feed stays restricted until a verified administrator approves the request in User Review. Confirm Feed opens after approval and is restricted again after suspension. Verify that only the administrator can open User Review and Clip Review.

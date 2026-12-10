@@ -1,6 +1,6 @@
 import { normalizeAvatar, randomAvatar, avatarImage, avatarStudioView } from './avatar-studio.mjs';
 
-const apiRoot = 'https://ninjaclips-api.onrender.com';
+const apiRoot = 'https://ninjaclips-api-luz6n6cshq-bq.a.run.app';
 const root = document.querySelector('#view');
 const nav = document.querySelector('#nav');
 const message = document.querySelector('#message');
