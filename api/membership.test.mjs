@@ -50,12 +50,17 @@ test('Google-only membership approval, profile permissions, suspension and clien
   const admin = await google('ninjaclips-test-admin');
   const member = await google('ninjaclips-test-member');
   const other = await identity('signUp', { email: 'non-google@example.com', password: 'emulator-password' });
-  const server = createApi({ db, auth, adminIds: new Set([admin.localId]) }).listen(0, '127.0.0.1');
+  const server = createApi({
+    db, auth, webConfig: { projectId }, adminIds: new Set([admin.localId]), probeFirebase: true,
+  }).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const request = (path, token, body) => fetch('http://127.0.0.1:' + server.address().port + '/v1' + path, {
     headers: headers(token), method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
   });
+  const health = await fetch('http://127.0.0.1:' + server.address().port + '/health');
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).firebase, 'connected');
   const adminToken = admin.idToken;
   const memberToken = member.idToken;
 

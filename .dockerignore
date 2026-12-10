@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!avatar-studio.mjs
+!api/
+api/**
+!api/package.json
+!api/package-lock.json
+!api/server.mjs

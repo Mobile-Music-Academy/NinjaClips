@@ -6,6 +6,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { normalizeAvatar } from '../avatar-studio.mjs';
 
@@ -64,7 +65,7 @@ function createStorage(env) {
 
 export function createApi({
   auth, db, webConfig, storage, adminIds = new Set(),
-  frontendOrigin = 'https://ninjaclips.onrender.com', testMedia = false,
+  frontendOrigin = 'https://ninjaclips.onrender.com', testMedia = false, probeFirebase = false,
 }) {
   const app = express();
   let r2Status = storage ? 'checking' : 'unconfigured';
@@ -126,11 +127,37 @@ export function createApi({
     return name;
   };
 
-  app.get('/health', (req, res) => {
+  let firebaseStatus, firebaseCheckedAt = 0, firebaseCheck;
+  async function checkFirebase() {
+    const cacheTtl = firebaseStatus === 'connected' ? 60000 : 5000;
+    if (Date.now() - firebaseCheckedAt < cacheTtl) return firebaseStatus;
+    if (!firebaseCheck) {
+      const adminId = adminIds.values().next().value;
+      const access = Promise.all([auth.getUser(adminId), members().doc(adminId).get()])
+        .then(([user]) => {
+          const canSignIn = !user.disabled && user.emailVerified &&
+            user.providerData.some(provider => provider.providerId === 'google.com');
+          return canSignIn ? 'connected' : 'unavailable';
+        })
+        .catch(() => 'unavailable');
+      firebaseCheck = Promise.race([access, delay(8000, 'unavailable', { ref: false })])
+        .then(status => {
+          firebaseStatus = status;
+          firebaseCheckedAt = Date.now();
+          firebaseCheck = undefined;
+          return status;
+        });
+    }
+    return firebaseCheck;
+  }
+
+  app.get('/health', async (_req, res) => {
     const configured = Boolean(auth && db && webConfig && adminIds.size);
-    res.status(configured ? 200 : 503).json({
-      service: 'ninjaclips-api', configured, r2: r2Status,
-      testMediaEnabled: configured && testMedia && r2Status === 'connected', uploadsEnabled: false,
+    const firebase = probeFirebase ? (configured ? await checkFirebase() : 'unconfigured') : undefined;
+    const ready = configured && (!probeFirebase || firebase === 'connected');
+    res.status(ready ? 200 : 503).json({
+      service: 'ninjaclips-api', configured, firebase, r2: r2Status,
+      testMediaEnabled: ready && testMedia && r2Status === 'connected', uploadsEnabled: false,
     });
   });
 
@@ -335,5 +362,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     adminIds: new Set((env.NINJACLIPS_ADMIN_UIDS || '').split(',').map(uid => uid.trim()).filter(validId)),
     frontendOrigin: env.FRONTEND_ORIGIN,
     testMedia: env.ENABLE_TEST_MEDIA === 'true',
+    probeFirebase: env.FIREBASE_USE_ADC === 'true' && Boolean(env.K_SERVICE),
   }).listen(Number(env.PORT) || 10000, '0.0.0.0');
 }

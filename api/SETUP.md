@@ -37,9 +37,9 @@ To bootstrap an administrator, set the web configuration first. Have the adminis
 Keep the Google Cloud policy blocking service account keys enforced. The API supports Application Default Credentials when `FIREBASE_USE_ADC` is set to `true`.
 
 - **Render Pro workspace or higher.** Follow [Render's Google Cloud OIDC setup](https://render.com/docs/oidc). Scope the Workload Identity Federation provider and the Workload Identity User grant to the exact OIDC subject of `ninjaclips-api`. Grant the target service account the runtime roles above. On the API service, set `FIREBASE_USE_ADC=true`, `GCP_WORKLOAD_IDENTITY_PROVIDER` to the provider resource name, and `GCP_SERVICE_ACCOUNT_EMAIL` to the dedicated service account. Render sets `GOOGLE_APPLICATION_CREDENTIALS` automatically.
-- **Cloud Run.** Attach the dedicated service account to the API service and set `FIREBASE_USE_ADC=true`. Google supplies the runtime credentials. If changing the API hostname, update the static frontend's API URL and verify that its origin is still allowed by the API.
+- **Cloud Run.** With billing enabled for the NinjaClips project, open Google Cloud Shell as a project administrator and run `bash api/deploy-cloud-run.sh` from this repository. The script creates or reuses the dedicated runtime identity, builds the image in Cloud Shell, deploys in Johannesburg, then verifies Firebase access, CORS and the unauthenticated API response. It uses one vCPU and 512 MiB RAM, with request-based billing and limits of zero to two instances. Switch the static frontend's API URL only after these checks pass. To add private R2 media later, put the S3 credentials in Secret Manager and grant the runtime account access only to those secrets.
 
-Once the runtime identity is set up, verify a live approved sign-in and membership decision. The `configured` health field only checks that the application has loaded its settings.
+Once the runtime identity is set up, verify a live approved sign-in and membership decision. The `configured` health field checks whether the application loaded its settings. On Cloud Run, `firebase: connected` also confirms that the runtime can read Firebase Auth and Firestore.
 
 ## Verification
 
