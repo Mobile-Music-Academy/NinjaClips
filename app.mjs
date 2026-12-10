@@ -1,20 +1,354 @@
-import {normalizeAvatar,randomAvatar,avatarImage,avatarStudioView} from './avatar-studio.mjs';
-const root=document.querySelector('#view'),nav=document.querySelector('#nav');
-const instruments=['Piano','Drums','Guitar','Bass','Ukulele','Marimba','Singing','Other'];
-const categories=['Musical Progress','Performance','Improvisation','Teacher Tips','Showcase Highlights','Fun & Creativity'];
-const belts=['White','Yellow','Orange','Green','Blue','Purple','Brown','Black'];
-const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let tab='feed',filter='',clips=[],profile={name:'Music Ninja',avatar:normalizeAvatar(null)},draft,urls=[],reviewTab='users',memberStatus='pending';
-const choices=(items,first='')=> (first?'<option value="">'+esc(first)+'</option>':'')+items.map(v=>'<option>'+esc(v)+'</option>').join('');
-function card(c,review=false){return '<article class="clip"><video controls playsinline preload="metadata" src="'+esc(c.url)+'"></video><p><img class="avatar" src="'+esc(avatarImage(c.avatar))+'" alt=""> <strong>'+esc(c.name)+'</strong></p><p>'+esc(c.instrument)+' · '+esc(c.belt)+' · '+esc(c.category)+'</p><p>'+esc(c.caption)+'</p>'+ (review?'<button data-approve="'+c.id+'">Approve</button><button class="danger" data-reject="'+c.id+'">Reject</button>':'<div class="row">'+['Bravo','Great Job','Great Progress','Ninja Skills'].map(r=>'<button data-react="'+c.id+'" data-value="'+r+'">'+r+(c.reaction===r?' ✓':'')+'</button>').join('')+'<button class="danger" data-report="'+c.id+'">Report</button></div>')+'</article>'}
-function render(){nav.querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));if(tab==='avatar'){root.innerHTML=avatarStudioView(draft).replace('Your avatar is saved to your NinjaTrax profile.','Your avatar is saved to this preview profile.');return}
-if(tab==='feed'||tab==='explore'){let rows=clips.filter(c=>c.status==='approved'&&(!filter||c.instrument===filter));root.innerHTML=(tab==='explore'?'<section class="card"><h2>Explore</h2><label>Instrument<select id="filter">'+choices(instruments,'All instruments')+'</select></label></section>':'')+(rows.length?rows.map(c=>card(c)).join(''):'<section class="card empty"><strong>No clips yet</strong><p>Record a musical performance, submit it for review, then approve it in the preview review tab.</p></section>');if(tab==='explore')document.querySelector('#filter').value=filter;return}
-if(tab==='upload'){root.innerHTML='<section class="card"><h1>New Clip</h1><p class="notice">Local preview only. Use a non-personal test video. Nothing is uploaded.</p><form id="upload"><label>Video (maximum 60 seconds)<input type="file" accept="video/*" required name="video"></label><label>Caption<textarea maxlength="180" name="caption" required></textarea></label><label>Instrument<select name="instrument">'+choices(instruments)+'</select></label><label>Belt<select name="belt">'+choices(belts,'Not specified')+'</select></label><label>Category<select name="category">'+choices(categories)+'</select></label><button>Submit for review</button><p id="status" role="status"></p></form></section>';return}
-if(tab==='profile'){root.innerHTML='<section class="card"><h1>Profile</h1><img class="profile-avatar" src="'+esc(avatarImage(profile.avatar))+'" alt="Ninja avatar"><p><button id="edit-avatar">Edit avatar</button></p><form id="profile-form"><label>Username<input name="name" maxlength="30" required value="'+esc(profile.name)+'"></label><button>Save name</button></form><p class="muted">Google login is not connected in this preview.</p></section><section class="card"><h2>My clips</h2>'+ (clips.length?clips.map(c=>'<p>'+esc(c.caption)+' · '+esc(c.status)+' <button class="danger" data-delete="'+c.id+'">Remove</button></p>').join(''):'No submissions yet.')+'</section>';return}
-const pending=clips.filter(c=>c.status==='pending'||c.reported);root.innerHTML='<section class="card"><h1>Review</h1><div class="row"><button style="flex:1" class="'+(reviewTab==='users'?'primary':'secondary')+'" data-review-tab="users" aria-pressed="'+(reviewTab==='users')+'">User Review ('+(memberStatus==='pending'?1:0)+')</button><button style="flex:1" class="'+(reviewTab==='clips'?'primary':'secondary')+'" data-review-tab="clips" aria-pressed="'+(reviewTab==='clips')+'">Clip Review ('+pending.length+')</button></div><p class="muted">Simulated administrator view. Production requires server-verified roles.</p></section>'+ (reviewTab==='users'?'<section class="card"><h2>Membership review</h2><div class="row"><img class="avatar" src="'+esc(avatarImage(profile.avatar))+'" alt=""><div><strong>'+esc(profile.name)+'</strong><p class="muted">Preview account · '+esc(memberStatus)+'</p></div></div><div class="row"><button data-member="approved">Approve</button><button class="danger" data-member="rejected">Reject</button><button class="secondary" data-member="pending">Reset to pending</button></div></section>':(pending.map(c=>card(c,true)).join('')||'<section class="card">No pending or reported clips.</section>'))}
+import { normalizeAvatar, randomAvatar, avatarImage, avatarStudioView } from './avatar-studio.mjs';
 
-nav.addEventListener('click',e=>{let b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;filter='';render();window.scrollTo(0,0)});
-root.addEventListener('change',e=>{if(e.target.id==='filter'){filter=e.target.value;render()}});
-root.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.reviewTab){reviewTab=d.reviewTab}else if(d.member){memberStatus=d.member}else if(b.id==='edit-avatar'){draft=normalizeAvatar(profile.avatar);tab='avatar'}else if(b.id==='avatar-back'){tab='profile'}else if(b.id==='avatar-save'){profile.avatar=normalizeAvatar(draft);tab='profile'}else if(b.id==='avatar-random'){draft=randomAvatar()}else if(b.id==='avatar-reset'){draft=normalizeAvatar(null)}else if(d.avatarKey){draft=normalizeAvatar({...draft,[d.avatarKey]:d.avatarValue})}else if(d.approve){let c=clips.find(x=>x.id===d.approve);c.status='approved';c.reported=false}else if(d.reject){clips.find(x=>x.id===d.reject).status='rejected';clips.find(x=>x.id===d.reject).reported=false}else if(d.react){let c=clips.find(x=>x.id===d.react);c.reaction=c.reaction===d.value?'':d.value}else if(d.report){clips.find(x=>x.id===d.report).reported=true;alert('Reported for review.')}else if(d.delete){const c=clips.find(x=>x.id===d.delete);URL.revokeObjectURL(c.url);clips=clips.filter(x=>x!==c)}else return;render()});
-root.addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.target);if(e.target.id==='profile-form'){profile.name=f.get('name').trim();render();return}if(e.target.id!=='upload')return;const status=document.querySelector('#status'),btn=e.target.querySelector('button');btn.disabled=true;let url;try{const file=f.get('video');if(!file.size||file.size>30*1024*1024||!file.type.startsWith('video/'))throw Error('Select a video under 30 MB.');url=URL.createObjectURL(file);const duration=await new Promise((res,rej)=>{const v=document.createElement('video');const timer=setTimeout(()=>rej(Error('Video could not be read.')),8000);v.preload='metadata';v.onloadedmetadata=()=>{clearTimeout(timer);res(v.duration)};v.onerror=()=>{clearTimeout(timer);rej(Error('Unsupported video.'))};v.src=url});if(!Number.isFinite(duration)||duration>60||duration<=0)throw Error('Video must be 60 seconds or shorter.');clips.unshift({id:crypto.randomUUID(),url,name:profile.name,avatar:profile.avatar,caption:f.get('caption'),instrument:f.get('instrument'),belt:f.get('belt'),category:f.get('category'),status:'pending'});url=null;tab='profile';render()}catch(err){if(url)URL.revokeObjectURL(url);status.textContent=err.message;btn.disabled=false}});
-render();if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+const apiRoot = 'https://ninjaclips-api.onrender.com';
+const root = document.querySelector('#view');
+const nav = document.querySelector('#nav');
+const message = document.querySelector('#message');
+const explorerInstruments = ['Piano', 'Drums', 'Guitar', 'Bass', 'Ukulele', 'Marimba', 'Singing', 'Other'];
+const accountTypes = ['student', 'teacher', 'parent'];
+const reactions = ['Bravo', 'Great Job', 'Great Progress', 'Ninja Skills'];
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+const titleCase = value => value[0].toUpperCase() + value.slice(1);
+
+let firebase, user, account, draft, avatarStudentId;
+let tab = 'feed', reviewTab = 'users', filter = '', rows = [];
+let loading = true, busy = false, viewVersion = 0, loadError = '';
+
+function status(text = '') {
+  message.textContent = text;
+  message.hidden = !text;
+}
+
+async function api(path, payload) {
+  const headers = new Headers();
+  if (path.startsWith('/v1/')) {
+    if (!user) throw new Error('Sign in to continue.');
+    headers.set('Authorization', 'Bearer ' + await user.getIdToken());
+  }
+  if (payload !== undefined) headers.set('Content-Type', 'application/json');
+  const response = await fetch(apiRoot + path, {
+    method: payload === undefined ? 'GET' : 'POST',
+    headers,
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'NinjaClips could not complete the request.');
+  return data;
+}
+
+function profile() {
+  return { name: account?.member?.name || 'Music Ninja', avatar: normalizeAvatar(account?.member?.avatar) };
+}
+
+function render() {
+  const hasAccess = account?.admin || account?.member?.status === 'approved';
+  nav.hidden = !hasAccess;
+  for (const button of nav.querySelectorAll('button')) {
+    button.hidden = button.dataset.tab === 'admin' && !account?.admin;
+    if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+    button.classList.toggle('active', button.dataset.tab === tab);
+  }
+
+  if (loading) {
+    root.innerHTML = '<section class="card">Connecting to NinjaClips…</section>';
+  } else if (loadError) {
+    root.innerHTML = `<section class="card"><h1>NinjaClips</h1><p>${escape(loadError)}</p>
+      <div class="row"><button id="retry">Try again</button>${user ? '<button id="sign-out" class="secondary">Sign out</button>' : ''}</div></section>`;
+  } else if (!user) {
+    root.innerHTML = '<section class="card"><h1>Sign in to NinjaClips</h1><p>For Mobile Music Academy students, teachers and parents.</p><button id="sign-in">Continue with Google</button></section>';
+  } else if (!hasAccess) {
+    const state = account?.member?.status;
+    const stateMessage = {
+      pending: 'Your request is awaiting review by Mobile Music Academy.',
+      rejected: 'Your request was declined. Contact Mobile Music Academy if you think this was a mistake.',
+      suspended: 'Your access is suspended. Contact Mobile Music Academy for help.',
+    }[state] || 'Contact Mobile Music Academy to check your membership.';
+    root.innerHTML = `<section class="card"><h1>MMA membership</h1>
+      ${state ? `<p>${escape(stateMessage)}</p><button id="refresh">Refresh status</button>` : `<form id="membership">
+        <label>Ninja display name<input name="name" maxlength="30" autocomplete="nickname" required></label>
+        <label>I’m signing up as<select name="role" required><option value="">Choose a membership type</option>
+          ${accountTypes.map(role => `<option value="${role}">${titleCase(role)}</option>`).join('')}</select></label>
+        <button>Request approval</button></form>`}
+      <p><button id="sign-out" class="secondary">Sign out</button></p></section>`;
+  } else if (tab === 'avatar') {
+    root.innerHTML = avatarStudioView(draft).replace('Your avatar is saved to your NinjaTrax profile.', 'Your avatar is saved to your NinjaClips profile.');
+  } else if (tab === 'profile') {
+    const { name, avatar } = profile();
+    root.innerHTML = `<section class="card"><h1>Profile</h1>
+      <img class="profile-avatar" src="${escape(avatarImage(avatar))}" alt="Ninja avatar">
+      <p><button id="edit-avatar">Edit avatar</button></p>
+      <form id="profile-form"><label>Display name<input name="name" maxlength="30" required value="${escape(name)}"></label><button>Save name</button></form>
+      <p><button id="sign-out" class="secondary">Sign out</button></p></section>` + studentProfiles();
+  } else if (tab === 'admin') {
+    renderReview();
+  } else {
+    renderFeed();
+  }
+}
+
+function studentProfiles() {
+  const member = account?.member;
+  if (member?.status !== 'approved' || member.requestedRole !== 'parent') return '';
+  return `<section class="card"><h2>Student profiles</h2>${(member.students ?? []).map(student => `
+    <form class="student-form" data-student="${escape(student.id)}">
+      <img class="avatar" src="${escape(avatarImage(student.avatar))}" alt="">
+      <label>Ninja display name<input name="name" maxlength="30" required value="${escape(student.name)}"></label>
+      <div class="row"><button>Save name</button>
+      <button type="button" class="secondary" data-student-avatar="${escape(student.id)}">Edit avatar</button>
+      <button type="button" class="danger" data-remove-student="${escape(student.id)}">Remove</button></div>
+    </form>`).join('')}
+    ${(member.students?.length ?? 0) < 10 ? `<form class="student-form"><label>New student’s Ninja display name
+      <input name="name" maxlength="30" required></label><button>Add student profile</button></form>` : ''}</section>`;
+}
+
+function clipCard(clip, review) {
+  const id = escape(clip.id);
+  return `<article class="clip"><div class="video-slot"><button data-play="${id}">Load video</button></div>
+    <p><strong>${escape(clip.name)}</strong> · ${escape(clip.instrument)} · ${escape(clip.category)}</p>
+    <p>${escape(clip.caption)}</p>${review ? `<div class="row">
+    <button data-clip="${id}" data-decision="approved">Approve</button>
+    <button class="danger" data-clip="${id}" data-decision="rejected">Reject</button></div>` :
+    `<div class="row">${reactions.map(value => `<button data-reaction="${value}" data-reaction-clip="${id}"
+      aria-pressed="${clip.reaction === value}">${value}${clip.reaction === value ? ' ✓' : ''}</button>`).join('')}</div>`}</article>`;
+}
+
+function renderFeed() {
+  const explore = tab === 'explore';
+  const visible = rows.filter(clip => !explore || !filter || clip.instrument === filter);
+  root.innerHTML = (explore ? `<section class="card"><h1>Explore</h1><label>Instrument<select id="filter">
+    <option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '') +
+    (visible.map(clip => clipCard(clip, false)).join('') || '<section class="card empty"><h1>No clips to show</h1><p>Student uploads are currently closed.</p></section>');
+  if (explore) document.querySelector('#filter').value = filter;
+}
+
+function renderReview() {
+  const reviewingUsers = reviewTab === 'users';
+  const heading = `<section class="card"><h1>Review</h1><div class="row">
+    <button data-review="users" aria-pressed="${reviewingUsers}" class="${reviewingUsers ? 'primary' : 'secondary'}">User Review</button>
+    <button data-review="clips" aria-pressed="${!reviewingUsers}" class="${!reviewingUsers ? 'primary' : 'secondary'}">Clip Review</button>
+    <button id="refresh" class="secondary">Refresh</button></div></section>`;
+  root.innerHTML = heading + (reviewingUsers
+    ? rows.map(member => {
+      const decisions = member.status === 'approved' ? ['suspended'] : member.status === 'pending'
+        ? ['approved', 'rejected'] : ['approved'];
+      return `<section class="card"><h2>${escape(member.name)}</h2><p>${escape(member.email)} ·
+        ${escape(member.requestedRole || 'Membership')} · ${escape(member.status)}</p><div class="row">
+        ${decisions.map(decision => `<button class="${decision === 'approved' ? 'primary' : 'danger'}"
+          data-member="${escape(member.id)}" data-decision="${decision}">
+          ${{ approved: 'Approve', rejected: 'Reject', suspended: 'Suspend' }[decision]}</button>`).join('')}</div></section>`;
+    }).join('') || '<section class="card">No membership requests yet.</section>'
+    : rows.map(clip => clipCard(clip, true)).join('') || '<section class="card">No test clips awaiting review.</section>');
+}
+
+async function openTab(nextTab) {
+  const version = ++viewVersion;
+  tab = nextTab;
+  rows = [];
+  if (tab === 'avatar' || tab === 'profile') return render();
+  root.innerHTML = '<section class="card" role="status">Loading…</section>';
+  const path = tab === 'admin' ? (reviewTab === 'users' ? '/v1/admin/members' : '/v1/admin/clips') : '/v1/feed';
+  try {
+    const data = await api(path);
+    if (version === viewVersion) rows = data;
+  } catch (error) {
+    if (version === viewVersion) status(error.message);
+  }
+  if (version === viewVersion) render();
+}
+
+async function refreshAccount(currentUser = user) {
+  const version = ++viewVersion;
+  account = undefined;
+  loadError = '';
+  status();
+  loading = Boolean(currentUser);
+  render();
+  if (!currentUser) return;
+  try {
+    const result = await api('/v1/me');
+    if (version !== viewVersion) return;
+    account = result;
+    loading = false;
+    if (account.admin || account.member?.status === 'approved') {
+      await openTab(tab === 'admin' && !account.admin ? 'feed' : tab);
+    } else render();
+  } catch (error) {
+    if (version !== viewVersion) return;
+    loading = false;
+    loadError = error.message;
+    render();
+  }
+}
+
+async function connect() {
+  loading = true;
+  loadError = '';
+  render();
+  try {
+    const config = await api('/auth/config');
+    const [appSdk, authSdk] = await Promise.all([
+      import('https://www.gstatic.com/firebasejs/12.10.0/firebase-app.js'),
+      import('https://www.gstatic.com/firebasejs/12.10.0/firebase-auth.js'),
+    ]);
+    const auth = authSdk.getAuth(appSdk.initializeApp(config));
+    await authSdk.setPersistence(auth, authSdk.browserSessionPersistence);
+    firebase = {
+      login: () => authSdk.signInWithPopup(auth, new authSdk.GoogleAuthProvider()),
+      logout: () => authSdk.signOut(auth),
+    };
+    authSdk.onAuthStateChanged(auth, currentUser => {
+      user = currentUser;
+      tab = 'feed';
+      filter = '';
+      rows = [];
+      draft = undefined;
+      avatarStudentId = undefined;
+      void refreshAccount(currentUser);
+    });
+  } catch (error) {
+    loading = false;
+    loadError = error.message;
+    render();
+  }
+}
+
+async function run(button, action) {
+  if (busy) return;
+  busy = true;
+  if (button) button.disabled = true;
+  status();
+  try {
+    await action();
+  } catch (error) {
+    const authMessages = {
+      'auth/unauthorized-domain': 'Google sign-in has not been authorised for this website.',
+      'auth/operation-not-allowed': 'Google sign-in is awaiting configuration.',
+      'auth/popup-blocked': 'Allow pop-ups for NinjaClips and try again.',
+      'auth/popup-closed-by-user': 'Google sign-in was closed. You can try again.',
+    };
+    status(authMessages[error.code] || (error.code?.startsWith('auth/') ? 'Google sign-in could not finish. Try again.' : error.message));
+  } finally {
+    busy = false;
+    if (button) button.disabled = false;
+  }
+}
+
+async function saveProfile(updates) {
+  const currentAccount = account;
+  const updated = await api('/v1/profile', { ...profile(), ...updates });
+  if (currentAccount !== account) return;
+  account.member = { ...account.member, ...updated };
+  tab = 'profile';
+  render();
+  status('Profile saved.');
+}
+
+async function saveStudent(payload) {
+  const currentAccount = account;
+  const { students } = await api('/v1/parent/students', payload);
+  if (currentAccount !== account) return;
+  account.member.students = students;
+  tab = 'profile';
+  render();
+  status(payload.remove ? 'Student profile removed.' : 'Student profile saved.');
+}
+
+nav.addEventListener('click', event => {
+  const button = event.target.closest('[data-tab]');
+  if (!button || busy) return;
+  filter = '';
+  status();
+  void openTab(button.dataset.tab);
+  window.scrollTo(0, 0);
+});
+root.addEventListener('change', event => {
+  if (event.target.id !== 'filter') return;
+  filter = event.target.value;
+  renderFeed();
+});
+root.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button || button.type === 'submit' && button.form || busy) return;
+  const { review, member, clip, decision, play, reaction, reactionClip,
+    avatarKey, avatarValue, studentAvatar, removeStudent } = button.dataset;
+  void run(button, async () => {
+    if (button.id === 'sign-in') await firebase.login();
+    else if (button.id === 'sign-out') await firebase.logout();
+    else if (button.id === 'retry') await (user ? refreshAccount() : connect());
+    else if (button.id === 'refresh') await (tab === 'admin' ? openTab(tab) : refreshAccount());
+    else if (button.id === 'edit-avatar') {
+      avatarStudentId = undefined;
+      draft = profile().avatar;
+      await openTab('avatar');
+    } else if (studentAvatar) {
+      avatarStudentId = studentAvatar;
+      draft = normalizeAvatar(account.member.students.find(student => student.id === studentAvatar)?.avatar);
+      await openTab('avatar');
+    } else if (removeStudent) {
+      if (window.confirm('Remove this student profile?')) await saveStudent({ id: removeStudent, remove: true });
+    } else if (button.id === 'avatar-back') await openTab('profile');
+    else if (button.id === 'avatar-save') {
+      if (avatarStudentId) {
+        const student = account.member.students.find(student => student.id === avatarStudentId);
+        await saveStudent({ ...student, avatar: draft });
+      } else await saveProfile({ avatar: draft });
+    }
+    else if (button.id === 'avatar-random' || button.id === 'avatar-reset' || avatarKey) {
+      if (button.id === 'avatar-random') draft = randomAvatar();
+      else if (button.id === 'avatar-reset') draft = normalizeAvatar(null);
+      else draft = normalizeAvatar({ ...draft, [avatarKey]: avatarValue });
+      render();
+    } else if (review) {
+      reviewTab = review;
+      await openTab('admin');
+    } else if (member || clip) {
+      await api(`/v1/admin/${member ? 'members' : 'clips'}/${encodeURIComponent(member || clip)}`, { status: decision });
+      await openTab('admin');
+    } else if (reactionClip) {
+      const item = rows.find(row => row.id === reactionClip);
+      const { value } = await api('/v1/clips/' + encodeURIComponent(reactionClip) + '/reaction', {
+        value: item.reaction === reaction ? null : reaction,
+      });
+      item.reaction = value;
+      for (const control of button.parentElement.querySelectorAll('[data-reaction]')) {
+        const selected = control.dataset.reaction === value;
+        control.setAttribute('aria-pressed', selected);
+        control.textContent = control.dataset.reaction + (selected ? ' ✓' : '');
+      }
+    } else if (play) {
+      const data = await api('/v1/clips/' + encodeURIComponent(play) + '/play');
+      const video = document.createElement('video');
+      video.controls = true;
+      video.playsInline = true;
+      video.src = data.url;
+      video.addEventListener('error', () => {
+        video.replaceWith(button);
+        status('The video link could not load. Try loading the video again.');
+      }, { once: true });
+      button.replaceWith(video);
+    }
+  });
+});
+root.addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target;
+  const fields = new FormData(form);
+  void run(form.querySelector('button'), async () => {
+    if (form.id === 'membership') {
+      await api('/v1/membership', { name: fields.get('name'), role: fields.get('role') });
+      await refreshAccount();
+    } else if (form.id === 'profile-form') await saveProfile({ name: fields.get('name') });
+    else if (form.classList.contains('student-form')) {
+      const student = account.member.students?.find(item => item.id === form.dataset.student);
+      await saveStudent({ ...student, name: fields.get('name') });
+    }
+  });
+});
+
+void connect();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

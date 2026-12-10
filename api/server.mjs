@@ -1,39 +1,303 @@
 import express from 'express';
 import cors from 'cors';
-import {initializeApp,cert} from 'firebase-admin/app';
-import {getAuth} from 'firebase-admin/auth';
-import {getFirestore,FieldValue} from 'firebase-admin/firestore';
-import {S3Client,GetObjectCommand,PutObjectCommand,DeleteObjectCommand} from '@aws-sdk/client-s3';
-import {getSignedUrl} from '@aws-sdk/s3-request-presigner';
-import {randomUUID} from 'node:crypto';
-const app=express(), env=process.env;
-app.disable('x-powered-by');
-app.use(cors({origin:env.FRONTEND_ORIGIN||'https://ninjaclips.onrender.com',methods:['GET','POST','DELETE'],allowedHeaders:['Authorization','Content-Type']}));
-app.use(express.json({limit:'16kb'}));
-app.use((req,res,next)=>{res.set('Cache-Control','no-store');next()});
-const required=['FIREBASE_SERVICE_ACCOUNT_JSON','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_ENDPOINT','R2_BUCKET_NAME','NINJACLIPS_ADMIN_UIDS'];
-let db,auth,s3,ready=false;
-try{if(required.every(k=>env[k])){const account=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);const fb=initializeApp({credential:cert(account)});auth=getAuth(fb);db=getFirestore(fb);const endpoint=new URL(env.R2_ENDPOINT);if(endpoint.protocol!=='https:'||!endpoint.hostname.endsWith('.r2.cloudflarestorage.com'))throw Error('Invalid R2 endpoint');s3=new S3Client({region:'auto',endpoint:endpoint.href,credentials:{accessKeyId:env.R2_ACCESS_KEY_ID,secretAccessKey:env.R2_SECRET_ACCESS_KEY}});ready=true}}catch{console.error('API configuration invalid; check environment settings.')}
-const adminIds=new Set((env.NINJACLIPS_ADMIN_UIDS||'').split(',').map(x=>x.trim()).filter(Boolean));
-const members=()=>db.collection('ninjaclips_members_v1'),clips=()=>db.collection('ninjaclips_clips_v1');
-const fail=(status,message)=>Object.assign(new Error(message),{status});
-app.get('/health',(req,res)=>res.status(ready?200:503).json({service:'ninjaclips-api',configured:ready,mediaEnabled:ready&&env.ENABLE_TEST_MEDIA==='true'}));
-app.use('/v1',async(req,res,next)=>{if(!ready)return res.status(503).json({error:'Service not configured'});try{const m=/^Bearer (.+)$/.exec(req.headers.authorization||'');if(!m)throw Error();req.user=await auth.verifyIdToken(m[1],true);if(req.user.email_verified!==true||req.user.firebase?.sign_in_provider!=='google.com')throw Error();req.admin=adminIds.has(req.user.uid);req.member=(await members().doc(req.user.uid).get()).data();next()}catch{res.status(401).json({error:'Verified Google login required'})}});
-const admin=(q,s,n)=>q.admin?n():s.status(403).json({error:'Administrator required'});
-const approved=(q,s,n)=>q.member?.status==='approved'||q.admin?n():s.status(403).json({error:'Membership approval required'});
-const media=(q,s,n)=>env.ENABLE_TEST_MEDIA==='true'?n():s.status(503).json({error:'Media testing is disabled'});
-const text=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
-const validId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-app.get('/v1/me',(q,s)=>s.json({uid:q.user.uid,admin:q.admin,member:q.member||null}));
-app.post('/v1/membership',async(q,s)=>{const name=text(q.body.name,30);if(!name)throw fail(400,'Ninja name required');const ref=members().doc(q.user.uid);await db.runTransaction(async t=>{const old=await t.get(ref);if(old.exists)throw fail(409,'Membership already requested');t.create(ref,{name,status:'pending',email:q.user.email,createdAt:FieldValue.serverTimestamp()})});s.status(201).json({status:'pending'})});
-app.get('/v1/admin/members',admin,async(q,s)=>{const snap=await members().limit(200).get();s.json(snap.docs.map(d=>({id:d.id,...d.data()})))});
-app.post('/v1/admin/members/:id',admin,async(q,s)=>{if(!validId(q.params.id)||!['approved','rejected','suspended'].includes(q.body.status))throw fail(400,'Invalid membership decision');await members().doc(q.params.id).update({status:q.body.status,reviewedBy:q.user.uid,reviewedAt:FieldValue.serverTimestamp()});s.json({ok:true})});
-app.get('/v1/feed',approved,async(q,s)=>{const snap=await clips().where('status','==','approved').limit(50).get();s.json(snap.docs.map(d=>{const x=d.data();return {id:d.id,name:x.name,caption:x.caption,instrument:x.instrument,category:x.category,status:x.status}}))});
-app.get('/v1/admin/clips',admin,async(q,s)=>{const snap=await clips().where('status','==','pending').limit(100).get();s.json(snap.docs.map(d=>({id:d.id,...d.data()})))});
-// Test-only media path. Real student uploads stay disabled until consent and validation are implemented.
-app.post('/v1/test-clips',admin,media,express.raw({type:'video/mp4',limit:'10mb'}),async(q,s)=>{if(!Buffer.isBuffer(q.body)||q.body.length<12||q.body.toString('ascii',4,8)!=='ftyp')throw fail(400,'MP4 test file required');const id=randomUUID(),key='test/'+id+'.mp4';await s3.send(new PutObjectCommand({Bucket:env.R2_BUCKET_NAME,Key:key,Body:q.body,ContentType:'video/mp4'}));try{await clips().doc(id).create({key,owner:q.user.uid,name:'MMA test account',caption:'Non-personal test clip',instrument:'Other',category:'Test',status:'pending',testOnly:true,createdAt:FieldValue.serverTimestamp()})}catch(e){await s3.send(new DeleteObjectCommand({Bucket:env.R2_BUCKET_NAME,Key:key})).catch(()=>{});throw e}s.status(201).json({id,status:'pending'})});
-app.post('/v1/admin/clips/:id',admin,media,async(q,s)=>{if(!validId(q.params.id)||!['approved','rejected'].includes(q.body.status))throw fail(400,'Invalid clip decision');const ref=clips().doc(q.params.id);const d=await ref.get();if(!d.exists||d.data().testOnly!==true)throw fail(404,'Test clip not found');await ref.update({status:q.body.status,reviewedBy:q.user.uid,reviewedAt:FieldValue.serverTimestamp()});s.json({ok:true})});
-app.get('/v1/clips/:id/play',admin,media,async(q,s)=>{if(!validId(q.params.id))throw fail(400,'Invalid clip');const d=await clips().doc(q.params.id).get();if(!d.exists||d.data().testOnly!==true||d.data().status==='rejected')throw fail(404,'Clip unavailable');const url=await getSignedUrl(s3,new GetObjectCommand({Bucket:env.R2_BUCKET_NAME,Key:d.data().key,ResponseCacheControl:'private, no-store'}),{expiresIn:60});s.json({url,expiresIn:60})});
-app.delete('/v1/admin/clips/:id',admin,media,async(q,s)=>{if(!validId(q.params.id))throw fail(400,'Invalid clip');const ref=clips().doc(q.params.id),d=await ref.get();if(!d.exists||d.data().testOnly!==true)throw fail(404,'Clip not found');await ref.update({status:'deleting'});await s3.send(new DeleteObjectCommand({Bucket:env.R2_BUCKET_NAME,Key:d.data().key}));await ref.delete();s.json({ok:true})});
-app.use((err,q,s,n)=>{const status=err.status>=400&&err.status<500?err.status:500;s.status(status).json({error:status===500?'Request failed':err.message})});
-app.listen(Number(env.PORT)||10000,'0.0.0.0');
+import { cert, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { normalizeAvatar } from '../avatar-studio.mjs';
+
+const projectId = 'ninjaclips';
+const bucket = 'ninjaclips-videos';
+const roles = ['student', 'teacher', 'parent'];
+const reactions = ['Bravo', 'Great Job', 'Great Progress', 'Ninja Skills'];
+const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+function firebaseServices(env) {
+  let webConfig, auth, db;
+  try {
+    if (env.FIREBASE_WEB_CONFIG) {
+      const { apiKey, appId, authDomain, projectId: webProject } = JSON.parse(env.FIREBASE_WEB_CONFIG);
+      if (webProject !== projectId || authDomain !== 'ninjaclips.firebaseapp.com' ||
+          !/^AIza[\w-]+$/.test(apiKey ?? '') || !/^1:\d+:web:[a-f\d]+$/.test(appId ?? '')) {
+        throw new Error('Invalid Firebase web config');
+      }
+      webConfig = { apiKey, appId, authDomain, projectId };
+    }
+    if (env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      const account = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+      if (account.project_id !== projectId) throw new Error('Incorrect Firebase project');
+      const firebase = initializeApp({ projectId, credential: cert(account) });
+      auth = getAuth(firebase);
+      db = getFirestore(firebase);
+    }
+  } catch {
+    console.error('NinjaClips Firebase configuration is invalid.');
+  }
+  return { webConfig, auth, db };
+}
+
+function createStorage(env) {
+  if (!env.R2_ENDPOINT || !env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY) return;
+  if (!/^https:\/\/[a-f0-9]{32}(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com\/?$/i.test(env.R2_ENDPOINT) ||
+      env.R2_BUCKET_NAME !== bucket) {
+    console.error('NinjaClips R2 endpoint or bucket configuration is invalid.');
+    return;
+  }
+  return new S3Client({
+    region: 'auto',
+    endpoint: env.R2_ENDPOINT,
+    credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
+  });
+}
+
+export function createApi({
+  auth, db, webConfig, storage, adminIds = new Set(),
+  frontendOrigin = 'https://ninjaclips.onrender.com', testMedia = false,
+}) {
+  const app = express();
+  let r2Status = storage ? 'checking' : 'unconfigured';
+
+  if (storage) {
+    storage.send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: AbortSignal.timeout(8000) })
+      .then(() => { r2Status = 'connected'; })
+      .catch(error => {
+        r2Status = 'unreachable';
+        const status = error?.$metadata?.httpStatusCode;
+        console.error('NinjaClips R2 read-only bucket check failed.' + (status ? ` HTTP ${status}.` : ''));
+      });
+  }
+
+  app.disable('x-powered-by');
+  app.use(cors({ origin: frontendOrigin, methods: ['GET', 'POST', 'DELETE'], allowedHeaders: ['Authorization', 'Content-Type'] }));
+  app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  app.use(express.json({ limit: '16kb' }));
+
+  const members = () => db.collection('ninjaclips_members_v1');
+  const clips = () => db.collection('ninjaclips_clips_v1');
+  const admin = (req, res, next) => req.admin ? next() : next(fail(403, 'Administrator required.'));
+  const approved = (req, res, next) => req.admin || req.member?.status === 'approved'
+    ? next() : next(fail(403, 'Membership approval required.'));
+  const media = (req, res, next) => testMedia && r2Status === 'connected'
+    ? next() : next(fail(503, 'Test media is unavailable.'));
+  const isParent = member => member?.status === 'approved' && member.requestedRole === 'parent';
+  const readName = value => {
+    const name = typeof value === 'string' ? value.trim() : '';
+    if (!name || name.length > 30) throw fail(400, 'Enter a display name of 1 to 30 characters.');
+    return name;
+  };
+
+  app.get('/health', (req, res) => {
+    const configured = Boolean(auth && db && webConfig && adminIds.size);
+    res.status(configured ? 200 : 503).json({
+      service: 'ninjaclips-api', configured, r2: r2Status,
+      testMediaEnabled: configured && testMedia && r2Status === 'connected', uploadsEnabled: false,
+    });
+  });
+
+  app.get('/auth/config', (req, res, next) => {
+    if (!webConfig) return next(fail(503, 'Google sign-in is awaiting configuration.'));
+    res.json(webConfig);
+  });
+
+  app.use('/v1', async (req, res, next) => {
+    if (!auth || !db || !adminIds.size) throw fail(503, 'Membership is awaiting configuration.');
+    const token = /^Bearer ([^\s]+)$/.exec(req.get('authorization') || '')?.[1];
+    if (!token) throw fail(401, 'Verified Google login required.');
+    try {
+      req.user = await auth.verifyIdToken(token, true);
+    } catch {
+      throw fail(401, 'Verified Google login required.');
+    }
+    if (!validId(req.user.uid) || !req.user.email_verified || !req.user.email ||
+        req.user.firebase?.sign_in_provider !== 'google.com') {
+      throw fail(401, 'Verified Google login required.');
+    }
+    req.admin = adminIds.has(req.user.uid);
+    req.member = (await members().doc(req.user.uid).get()).data() ?? null;
+    next();
+  });
+
+  app.get('/v1/me', (req, res) => {
+    const member = req.member;
+    const profile = member ? {
+      name: member.name, avatar: member.avatar, status: member.status, requestedRole: member.requestedRole,
+      students: isParent(member) ? member.students ?? [] : undefined,
+    } : null;
+    res.json({ admin: req.admin, member: profile });
+  });
+
+  app.post('/v1/membership', async (req, res) => {
+    const name = readName(req.body?.name);
+    const role = req.body?.role;
+    if (!roles.includes(role)) throw fail(400, 'Choose a membership type.');
+    const ref = members().doc(req.user.uid);
+    await db.runTransaction(async transaction => {
+      if ((await transaction.get(ref)).exists) throw fail(409, 'A membership request already exists.');
+      transaction.create(ref, {
+        name, requestedRole: role, status: 'pending', email: req.user.email,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+    res.status(201).json({ status: 'pending' });
+  });
+
+  app.post('/v1/profile', approved, async (req, res) => {
+    const name = readName(req.body?.name);
+    const avatar = normalizeAvatar(req.body?.avatar);
+    const fields = { name, avatar, updatedAt: FieldValue.serverTimestamp() };
+    const ref = members().doc(req.user.uid);
+    if (req.admin && !req.member) {
+      await ref.set({ ...fields, email: req.user.email }, { merge: true });
+    } else {
+      await ref.update(fields);
+    }
+    res.json({ name, avatar });
+  });
+
+  app.post('/v1/parent/students', async (req, res) => {
+    if (!isParent(req.member)) throw fail(403, 'Approved parent membership required.');
+    const { id, remove } = req.body ?? {};
+    if (id !== undefined && !validId(id)) throw fail(400, 'Invalid student profile.');
+    if (remove === true && !id) throw fail(400, 'Choose a student profile to remove.');
+    const ref = members().doc(req.user.uid);
+    const students = await db.runTransaction(async transaction => {
+      const member = (await transaction.get(ref)).data();
+      if (!isParent(member)) throw fail(403, 'Approved parent membership required.');
+      const profiles = member.students ?? [];
+      const index = profiles.findIndex(student => student.id === id);
+      if (id && index === -1) throw fail(404, 'Student profile not found.');
+      if (!id && profiles.length >= 10) throw fail(409, 'You can manage up to 10 student profiles.');
+      if (remove === true) profiles.splice(index, 1);
+      else {
+        const student = { id: id || randomUUID(), name: readName(req.body?.name), avatar: normalizeAvatar(req.body?.avatar) };
+        if (id) profiles[index] = student;
+        else profiles.push(student);
+      }
+      transaction.update(ref, { students: profiles });
+      return profiles;
+    });
+    res.json({ students });
+  });
+
+  app.get('/v1/admin/members', admin, async (_req, res) => {
+    const snap = await members().where('status', 'in', ['pending', 'approved', 'rejected', 'suspended']).get();
+    res.json(snap.docs.map(doc => {
+      const { name, email, status, requestedRole } = doc.data();
+      return { id: doc.id, name, email, status, requestedRole };
+    }));
+  });
+
+  app.post('/v1/admin/members/:id', admin, async (req, res) => {
+    const { id } = req.params;
+    const status = req.body?.status;
+    if (!validId(id) || adminIds.has(id) || !['approved', 'rejected', 'suspended'].includes(status)) {
+      throw fail(400, 'Invalid membership decision.');
+    }
+    const ref = members().doc(id);
+    await db.runTransaction(async transaction => {
+      const doc = await transaction.get(ref);
+      if (!doc.exists || !doc.data().status) throw fail(404, 'Membership request not found.');
+      transaction.update(ref, { status, reviewedBy: req.user.uid, reviewedAt: FieldValue.serverTimestamp() });
+    });
+    res.json({ ok: true });
+  });
+
+  // Student clips have no upload or delivery routes during this stage.
+  app.get('/v1/feed', approved, async (req, res) => {
+    if (!req.admin || !testMedia || r2Status !== 'connected') return res.json([]);
+    const snap = await clips().where('status', '==', 'approved').limit(50).get();
+    const summaries = await Promise.all(snap.docs.filter(doc => doc.data().testOnly === true).map(async doc => {
+      const saved = await doc.ref.collection('reactions').doc(req.user.uid).get();
+      return { ...testClipSummary(doc), reaction: saved.data()?.value ?? null };
+    }));
+    res.json(summaries);
+  });
+
+  app.get('/v1/admin/clips', admin, async (_req, res) => {
+    if (!testMedia || r2Status !== 'connected') return res.json([]);
+    const snap = await clips().where('status', '==', 'pending').limit(100).get();
+    res.json(snap.docs.filter(doc => doc.data().testOnly === true).map(testClipSummary));
+  });
+
+  async function getTestClip(id) {
+    if (!validId(id)) throw fail(400, 'Invalid clip ID.');
+    const ref = clips().doc(id);
+    const clip = (await ref.get()).data();
+    if (clip?.testOnly !== true || !/^test\/[a-f0-9-]{36}\.mp4$/i.test(clip.key ?? '')) {
+      throw fail(404, 'Test clip unavailable.');
+    }
+    return { ref, clip };
+  }
+
+  app.post('/v1/admin/clips/:id', admin, media, async (req, res) => {
+    const status = req.body?.status;
+    if (!['approved', 'rejected'].includes(status)) throw fail(400, 'Invalid clip decision.');
+    const { ref } = await getTestClip(req.params.id);
+    await db.runTransaction(async transaction => {
+      if ((await transaction.get(ref)).data()?.status !== 'pending') throw fail(409, 'Clip already reviewed.');
+      transaction.update(ref, { status, reviewedBy: req.user.uid, reviewedAt: FieldValue.serverTimestamp() });
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/v1/clips/:id/reaction', admin, media, async (req, res) => {
+    const value = req.body?.value;
+    if (value !== null && !reactions.includes(value)) throw fail(400, 'Invalid musical reaction.');
+    const { ref } = await getTestClip(req.params.id);
+    const reaction = ref.collection('reactions').doc(req.user.uid);
+    await db.runTransaction(async transaction => {
+      if ((await transaction.get(ref)).data()?.status !== 'approved') throw fail(404, 'Test clip unavailable.');
+      if (value === null) transaction.delete(reaction);
+      else transaction.set(reaction, { value });
+    });
+    res.json({ value });
+  });
+
+  app.get('/v1/clips/:id/play', admin, media, async (req, res) => {
+    const { clip } = await getTestClip(req.params.id);
+    if (!['pending', 'approved'].includes(clip.status)) throw fail(404, 'Test clip unavailable.');
+    const url = await getSignedUrl(storage, new GetObjectCommand({
+      Bucket: bucket, Key: clip.key, ResponseCacheControl: 'private, no-store',
+    }), { expiresIn: 60 });
+    res.json({ url, expiresIn: 60 });
+  });
+
+  app.delete('/v1/admin/clips/:id', admin, media, async (req, res) => {
+    const { ref, clip } = await getTestClip(req.params.id);
+    await ref.update({ status: 'deleting' });
+    await storage.send(new DeleteObjectCommand({ Bucket: bucket, Key: clip.key }));
+    await db.recursiveDelete(ref);
+    res.json({ ok: true });
+  });
+
+  app.use((_req, _res, next) => next(fail(404, 'Route unavailable.')));
+  app.use((error, _req, res, _next) => {
+    const status = error.status >= 400 && error.status < 500 || error.status === 503 ? error.status : 500;
+    if (status === 500) console.error('NinjaClips API request failed.');
+    res.status(status).json({ error: status === 500 ? 'NinjaClips could not complete the request.' : error.message });
+  });
+  return app;
+}
+
+function testClipSummary(doc) {
+  const { name, caption, instrument, category, status } = doc.data();
+  return { id: doc.id, name, caption, instrument, category, status };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const env = process.env;
+  if (env.FIREBASE_AUTH_EMULATOR_HOST || env.FIRESTORE_EMULATOR_HOST) {
+    throw new Error('Emulator connections are disabled for the deployed NinjaClips server.');
+  }
+  createApi({
+    ...firebaseServices(env),
+    storage: createStorage(env),
+    adminIds: new Set((env.NINJACLIPS_ADMIN_UIDS || '').split(',').map(uid => uid.trim()).filter(validId)),
+    frontendOrigin: env.FRONTEND_ORIGIN,
+    testMedia: env.ENABLE_TEST_MEDIA === 'true',
+  }).listen(Number(env.PORT) || 10000, '0.0.0.0');
+}
