@@ -19,7 +19,8 @@ The frontend at `ninjaclips.onrender.com` fetches its public Firebase web config
 | Variable | Setting |
 | --- | --- |
 | `FIREBASE_WEB_CONFIG` | Firebase web app JSON containing `apiKey`, `appId`, `authDomain` and `projectId` |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Dedicated NinjaClips service account JSON, entered directly in Render |
+| `FIREBASE_USE_ADC` | Set to `true` when using a keyless runtime identity |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Legacy credential setting for deployments that already use a service account key |
 | `NINJACLIPS_ADMIN_UIDS` | Comma-separated Firebase UIDs for verified MMA administrators |
 | `FRONTEND_ORIGIN` | `https://ninjaclips.onrender.com` |
 | `R2_BUCKET_NAME` | `ninjaclips-videos` |
@@ -27,9 +28,18 @@ The frontend at `ninjaclips.onrender.com` fetches its public Firebase web config
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Bucket-scoped S3 credentials |
 | `ENABLE_TEST_MEDIA` | `false` for membership testing |
 
-Grant the runtime account Firestore data access and permission to read Firebase Auth users for token revocation checks, for example Cloud Datastore User and Firebase Authentication Viewer. Keep the private key in Render. The web app config comes from Firebase Project Settings under Your apps.
+Grant the runtime account Firestore data access and permission to read Firebase Auth users for token revocation checks, for example Cloud Datastore User and Firebase Authentication Viewer. The web app config comes from Firebase Project Settings under Your apps.
 
 To bootstrap an administrator, set the web configuration first. Have the administrator sign in with Google, then copy their verified UID from Firebase Authentication → Users into the Render API service. Google sign-in can create the Firebase identity before an administrator UID is configured. Membership endpoints stay unavailable until the server credentials and administrator UID are set.
+
+## Keyless runtime identity
+
+Keep the Google Cloud policy blocking service account keys enforced. The API supports Application Default Credentials when `FIREBASE_USE_ADC` is set to `true`.
+
+- **Render Pro workspace or higher.** Follow [Render's Google Cloud OIDC setup](https://render.com/docs/oidc). Scope the Workload Identity Federation provider and the Workload Identity User grant to the exact OIDC subject of `ninjaclips-api`. Grant the target service account the runtime roles above. On the API service, set `FIREBASE_USE_ADC=true`, `GCP_WORKLOAD_IDENTITY_PROVIDER` to the provider resource name, and `GCP_SERVICE_ACCOUNT_EMAIL` to the dedicated service account. Render sets `GOOGLE_APPLICATION_CREDENTIALS` automatically.
+- **Cloud Run.** Attach the dedicated service account to the API service and set `FIREBASE_USE_ADC=true`. Google supplies the runtime credentials. If changing the API hostname, update the static frontend's API URL and verify that its origin is still allowed by the API.
+
+Once the runtime identity is set up, verify a live approved sign-in and membership decision. The `configured` health field only checks that the application has loaded its settings.
 
 ## Verification
 

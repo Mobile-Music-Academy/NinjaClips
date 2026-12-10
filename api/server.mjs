@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { cert, initializeApp } from 'firebase-admin/app';
+import { applicationDefault, cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
@@ -27,10 +27,16 @@ function firebaseServices(env) {
       }
       webConfig = { apiKey, appId, authDomain, projectId };
     }
-    if (env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    let credential;
+    if (env.FIREBASE_USE_ADC === 'true') {
+      credential = applicationDefault();
+    } else if (env.FIREBASE_SERVICE_ACCOUNT_JSON) {
       const account = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
       if (account.project_id !== projectId) throw new Error('Incorrect Firebase project');
-      const firebase = initializeApp({ projectId, credential: cert(account) });
+      credential = cert(account);
+    }
+    if (credential) {
+      const firebase = initializeApp({ projectId, credential });
       auth = getAuth(firebase);
       db = getFirestore(firebase);
     }
