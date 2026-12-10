@@ -79,9 +79,24 @@ export function createApi({
           TimeoutError: 'timeout',
           AbortError: 'timeout',
         };
-        r2Status = status === 401 || status === 403 ? 'access-denied'
-          : status === 404 ? 'bucket-not-found'
-          : status ? `http-${status}` : knownFailures[code] ?? 'unreachable';
+        const s3Error = error?.Code ?? error?.name;
+        const knownS3Errors = {
+          InvalidAccessKeyId: 'invalid-access-key',
+          InvalidArgument: 'invalid-request-argument',
+          InvalidBucketName: 'invalid-bucket-name',
+          InvalidRequest: 'invalid-request',
+          AuthorizationHeaderMalformed: 'invalid-authorization-header',
+          SignatureDoesNotMatch: 'signature-mismatch',
+          NoSuchBucket: 'bucket-not-found',
+          AccessDenied: 'access-denied',
+        };
+        if (s3Error === 'InvalidArgument' && /credential access key has length/i.test(error.message ?? '')) {
+          r2Status = 'invalid-access-key';
+        } else if (Object.hasOwn(knownS3Errors, s3Error)) r2Status = knownS3Errors[s3Error];
+        else if (status === 401 || status === 403) r2Status = 'access-denied';
+        else if (status === 404) r2Status = 'bucket-not-found';
+        else if (status) r2Status = `http-${status}`;
+        else r2Status = Object.hasOwn(knownFailures, code) ? knownFailures[code] : 'unreachable';
         console.error('NinjaClips R2 read-only bucket check failed:', r2Status);
       });
   }
