@@ -68,9 +68,21 @@ export function createApi({
       .then(() => { r2Status = 'connected'; })
       .catch(error => {
         const status = error?.$metadata?.httpStatusCode;
+        const code = error?.code || error?.cause?.code || error?.name;
+        const knownFailures = {
+          ENOTFOUND: 'dns-failure',
+          EAI_AGAIN: 'dns-failure',
+          ECONNREFUSED: 'connection-refused',
+          ECONNRESET: 'connection-reset',
+          ENETUNREACH: 'network-unreachable',
+          ETIMEDOUT: 'timeout',
+          TimeoutError: 'timeout',
+          AbortError: 'timeout',
+        };
         r2Status = status === 401 || status === 403 ? 'access-denied'
-          : status === 404 ? 'bucket-not-found' : 'unreachable';
-        console.error('NinjaClips R2 read-only bucket check failed.' + (status ? ` HTTP ${status}.` : ''));
+          : status === 404 ? 'bucket-not-found'
+          : status ? `http-${status}` : knownFailures[code] ?? 'unreachable';
+        console.error('NinjaClips R2 read-only bucket check failed:', r2Status);
       });
   }
 
