@@ -5,12 +5,10 @@ set +x
 project=ninjaclips
 region=africa-south1
 service=ninjaclips-api
-repository=ninjaclips
 runtime_name=ninjaclips-render
 runtime_account="${runtime_name}@${project}.iam.gserviceaccount.com"
 admin_email=info@mobilemusicacademy.co.za
 frontend=https://ninjaclips.onrender.com
-registry="${region}-docker.pkg.dev"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -29,7 +27,7 @@ if [[ "${billing_enabled,,}" != true ]]; then
   exit 1
 fi
 
-required_services=(run.googleapis.com artifactregistry.googleapis.com)
+required_services=(run.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com)
 if [[ "$test_media" == true ]]; then required_services+=(secretmanager.googleapis.com); fi
 enabled_services="$(gcloud services list --enabled --project "$project" --format='value(config.name)')"
 for required_service in "${required_services[@]}"; do
@@ -68,10 +66,15 @@ for role in roles/datastore.user roles/firebaseauth.viewer; do
     --role "$role" --condition=None --quiet --format=none
 done
 
-if ! gcloud artifacts repositories describe "$repository" --project "$project" --location "$region" >/dev/null 2>&1; then
-  gcloud artifacts repositories create "$repository" --project "$project" --location "$region" \
-    --repository-format=docker --description 'NinjaClips API images'
+build_account="$(gcloud builds get-default-service-account --project "$project" --region "$region" \
+  --format='value(serviceAccountEmail)')"
+build_account="${build_account##*/}"
+if [[ ! "$build_account" =~ ^[0-9]+(-compute@developer\.gserviceaccount\.com|@cloudbuild\.gserviceaccount\.com)$ ]]; then
+  printf 'Cloud Build did not return a default build service account for %s.\n' "$project" >&2
+  exit 1
 fi
+gcloud projects add-iam-policy-binding "$project" --member "serviceAccount:${build_account}" \
+  --role roles/run.builder --condition=None --quiet --format=none
 
 secret_flags=()
 r2_setting=''
@@ -127,13 +130,15 @@ if [[ "$test_media" == true ]]; then
   secret_flags=(--update-secrets "R2_ACCESS_KEY_ID=${key_name}:${key_version},R2_SECRET_ACCESS_KEY=${secret_name}:${secret_version}")
 fi
 
-image="${registry}/${project}/${repository}/${service}:$(git rev-parse --short=12 HEAD)"
-gcloud auth configure-docker "$registry" --quiet
-docker build --platform linux/amd64 --tag "$image" .
-docker push "$image"
+# Send only what the Docker build needs. Cloud Build pushes the image to Artifact Registry.
+source_dir="$(mktemp -d -t ninjaclips-source.XXXXXXXX)"
+trap 'rm -rf -- "$source_dir"' EXIT
+mkdir "$source_dir/api"
+cp Dockerfile avatar-studio.mjs "$source_dir/"
+cp api/package.json api/package-lock.json api/server.mjs "$source_dir/api/"
 
 settings="^|^FIREBASE_USE_ADC=true|ENABLE_TEST_MEDIA=${test_media}|FRONTEND_ORIGIN=${frontend}|R2_BUCKET_NAME=ninjaclips-videos|NINJACLIPS_ADMIN_UIDS=${admin_uid}|FIREBASE_WEB_CONFIG=${config}${r2_setting}"
-gcloud run deploy "$service" --project "$project" --region "$region" --image "$image" \
+gcloud run deploy "$service" --project "$project" --region "$region" --source "$source_dir" \
   --service-account "$runtime_account" --no-invoker-iam-check \
   --cpu 1 --memory 512Mi --cpu-throttling --min 0 --max 2 --timeout 30s \
   --update-env-vars "$settings" "${secret_flags[@]}" --quiet
@@ -142,7 +147,7 @@ url="$(gcloud run services describe "$service" --project "$project" --region "$r
 [[ "$url" == https://*.run.app ]]
 printf '\nCloud Run URL: %s\n' "$url"
 
-# Allow IAM propagation and verify runtime access before moving frontend traffic.
+# Allow IAM propagation and verify runtime access after deployment.
 health=''
 for attempt in {1..8}; do
   if health="$(curl -sS --max-time 22 "$url/health")" &&
