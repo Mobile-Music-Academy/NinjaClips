@@ -21,17 +21,19 @@ function status(text = '') {
   message.hidden = !text;
 }
 
-async function api(path, payload) {
+async function api(path, payload, uploadDetails) {
   const headers = new Headers();
   if (path.startsWith('/v1/')) {
     if (!user) throw new Error('Sign in to continue.');
     headers.set('Authorization', 'Bearer ' + await user.getIdToken());
   }
-  if (payload !== undefined) headers.set('Content-Type', 'application/json');
+  const isVideo = payload instanceof File;
+  if (payload !== undefined) headers.set('Content-Type', isVideo ? 'video/mp4' : 'application/json');
+  if (isVideo) headers.set('X-NinjaClips-Upload', encodeURIComponent(JSON.stringify(uploadDetails)));
   const response = await fetch(apiRoot + path, {
     method: payload === undefined ? 'GET' : 'POST',
     headers,
-    body: payload === undefined ? undefined : JSON.stringify(payload),
+    body: isVideo || payload === undefined ? payload : JSON.stringify(payload),
     cache: 'no-store',
     signal: AbortSignal.timeout(25000),
   });
@@ -126,6 +128,21 @@ function renderFeed() {
   if (explore) document.querySelector('#filter').value = filter;
 }
 
+function testUploadForm() {
+  if (!account?.testUploadsEnabled) return '';
+  return `<section class="card"><h2>Upload a test clip</h2>
+    <p>Use a test clip with no student footage or identifying details. MP4 (H.264), up to 60 seconds and 12 MB.</p>
+    <form id="test-upload">
+      <label>Title<input name="caption" maxlength="100" required></label>
+      <label>Instrument<select name="instrument">${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label>
+      <label>Video<input type="file" name="video" accept="video/mp4,.mp4" required></label>
+      <div class="row">
+        <label><input type="checkbox" required> This clip contains no student footage.</label>
+        <button>Upload for review</button>
+      </div>
+    </form></section>`;
+}
+
 function renderReview() {
   const reviewingUsers = reviewTab === 'users';
   const heading = `<section class="card"><h1>Review</h1><div class="row">
@@ -142,7 +159,8 @@ function renderReview() {
           data-member="${escape(member.id)}" data-decision="${decision}">
           ${{ approved: 'Approve', rejected: 'Reject', suspended: 'Suspend' }[decision]}</button>`).join('')}</div></section>`;
     }).join('') || '<section class="card">No membership requests yet.</section>'
-    : rows.map(clip => clipCard(clip, true)).join('') || '<section class="card">No test clips awaiting review.</section>');
+    : testUploadForm() + (rows.map(clip => clipCard(clip, true)).join('') ||
+      '<section class="card">No test clips awaiting review.</section>'));
 }
 
 async function openTab(nextTab) {
@@ -342,6 +360,14 @@ root.addEventListener('submit', event => {
     if (form.id === 'membership') {
       await api('/v1/membership', { name: fields.get('name'), role: fields.get('role') });
       await refreshAccount();
+    } else if (form.id === 'test-upload') {
+      const video = fields.get('video');
+      if (!video?.size || video.size > 12 * 1024 * 1024) throw new Error('Choose an MP4 up to 12 MB.');
+      await api('/v1/admin/test-clips', video, {
+        caption: fields.get('caption'), instrument: fields.get('instrument'), testOnly: true,
+      });
+      await openTab('admin');
+      status('Test clip uploaded for review.');
     } else if (form.id === 'profile-form') await saveProfile({ name: fields.get('name') });
     else if (form.classList.contains('student-form')) {
       const student = account.member.students?.find(item => item.id === form.dataset.student);

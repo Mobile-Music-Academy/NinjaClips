@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { S3Client } from '@aws-sdk/client-s3';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -27,7 +32,7 @@ test('unconfigured Firebase fails closed while R2 is checked independently', asy
   assert.equal((await fetch(base + '/v1/feed')).status, 503);
 });
 
-test('Google-only membership approval, profile permissions, suspension and client rules', {
+test('Firebase membership, profile permissions, private test uploads and moderation', {
   skip: !authHost || !dbHost ? 'Run through the Firebase Auth and Firestore emulators.' : false,
 }, async t => {
   const firebase = initializeApp({ projectId });
@@ -50,8 +55,18 @@ test('Google-only membership approval, profile permissions, suspension and clien
   const admin = await google('ninjaclips-test-admin');
   const member = await google('ninjaclips-test-member');
   const other = await identity('signUp', { email: 'non-google@example.com', password: 'emulator-password' });
+  const storage = new S3Client({
+    endpoint: 'https://ninjaclips-media-test.r2.cloudflarestorage.com', region: 'auto', forcePathStyle: true,
+    credentials: { accessKeyId: 'test-key', secretAccessKey: 'test-secret' },
+  });
+  const objects = new Map();
+  storage.send = async command => {
+    if (command.constructor.name === 'PutObjectCommand') objects.set(command.input.Key, command.input);
+  };
+  t.after(() => storage.destroy());
   const server = createApi({
     db, auth, webConfig: { projectId }, adminIds: new Set([admin.localId]), probeFirebase: true,
+    storage, testMedia: true,
   }).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
@@ -101,6 +116,52 @@ test('Google-only membership approval, profile permissions, suspension and clien
   const edit = await request('/parent/students', memberToken, { id: student.id, name: 'Updated Ninja' });
   assert.equal((await edit.json()).students[0].name, 'Updated Ninja');
   assert.deepEqual(await (await request('/parent/students', memberToken, { id: student.id, remove: true })).json(), { students: [] });
+
+  const directory = mkdtempSync(join(tmpdir(), 'ninjaclips-fixtures-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  function fixture(seconds) {
+    const file = join(directory, seconds + '.mp4');
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=32x32:r=2',
+      '-t', String(seconds), '-c:v', 'libx264', '-y', file,
+    ]);
+    return readFileSync(file);
+  }
+  const clipDetails = { caption: 'Synthetic test', instrument: 'Piano', testOnly: true };
+  const upload = (token, bytes, metadata = clipDetails) => fetch(
+    'http://127.0.0.1:' + server.address().port + '/v1/admin/test-clips', {
+      method: 'POST', body: bytes,
+      headers: {
+        ...headers(token), 'Content-Type': 'video/mp4',
+        'X-NinjaClips-Upload': encodeURIComponent(JSON.stringify(metadata)),
+      },
+    },
+  );
+  const shortClip = fixture(1);
+  assert.equal((await upload(undefined, shortClip)).status, 401);
+  assert.equal((await upload(memberToken, shortClip)).status, 403);
+  assert.equal((await upload(adminToken, shortClip, { ...clipDetails, testOnly: false })).status, 400);
+  assert.equal((await upload(adminToken, Buffer.from('fake mp4'))).status, 415);
+  assert.equal((await upload(adminToken, fixture(61))).status, 422);
+  assert.equal(objects.size, 0);
+  const submitted = await upload(adminToken, shortClip);
+  assert.equal(submitted.status, 201, submitted.ok ? undefined : await submitted.clone().text());
+  const { id } = await submitted.json();
+  assert.equal(objects.size, 1);
+  assert.equal([...objects.values()][0].CacheControl, 'private, no-store');
+  const [pending] = await (await request('/admin/clips', adminToken)).json();
+  assert.equal(pending.id, id);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.key, undefined);
+  assert.deepEqual(await (await request('/feed', adminToken)).json(), []);
+  assert.equal((await request('/clips/' + id + '/play', memberToken)).status, 403);
+  const playback = await request('/clips/' + id + '/play', adminToken);
+  assert.equal(playback.status, 200);
+  const link = new URL((await playback.json()).url);
+  assert.equal(link.searchParams.get('X-Amz-Expires'), '60');
+  assert.equal((await request('/admin/clips/' + id, adminToken, { status: 'approved' })).status, 200);
+  assert.equal((await (await request('/feed', adminToken)).json())[0].id, id);
+  assert.deepEqual(await (await request('/feed', memberToken)).json(), []);
 
   const direct = 'http://' + dbHost + '/v1/projects/' + projectId + '/databases/(default)/documents/ninjaclips_members_v1/' + member.localId;
   const memberHeaders = headers(memberToken);

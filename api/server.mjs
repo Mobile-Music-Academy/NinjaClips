@@ -3,9 +3,14 @@ import cors from 'cors';
 import { applicationDefault, cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
-import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { normalizeAvatar } from '../avatar-studio.mjs';
@@ -13,9 +18,48 @@ import { normalizeAvatar } from '../avatar-studio.mjs';
 const projectId = 'ninjaclips';
 const bucket = 'ninjaclips-videos';
 const roles = ['student', 'teacher', 'parent'];
+const probe = promisify(execFile);
+const instruments = ['Piano', 'Drums', 'Guitar', 'Bass', 'Ukulele', 'Marimba', 'Singing', 'Other'];
 const reactions = ['Bravo', 'Great Job', 'Great Progress', 'Ninja Skills'];
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
+async function testVideoDuration(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 16 || bytes.toString('ascii', 4, 8) !== 'ftyp') {
+    throw fail(415, 'Choose an MP4 video.');
+  }
+  const directory = await mkdtemp(join(tmpdir(), 'ninjaclips-'));
+  try {
+    const videoPath = join(directory, 'clip.mp4');
+    await writeFile(videoPath, bytes, { mode: 0o600 });
+    let metadata;
+    try {
+      const { stdout } = await probe('ffprobe', [
+        '-v', 'error', '-protocol_whitelist', 'file', '-enable_drefs', '0', '-use_absolute_path', '0',
+        '-f', 'mov', '-show_entries', 'format=duration:stream=codec_name,codec_type,duration,nb_frames',
+        '-of', 'json', videoPath,
+      ], { timeout: 6500, maxBuffer: 64 * 1024 });
+      metadata = JSON.parse(stdout);
+    } catch (error) {
+      if (error.code === 'ENOENT') throw fail(503, 'Video validation is temporarily unavailable.');
+      throw fail(422, 'This MP4 could not be read.');
+    }
+    const streams = metadata.streams ?? [];
+    const video = streams.find(stream => stream.codec_type === 'video');
+    if (video?.codec_name !== 'h264' || !(Number(video.nb_frames) > 1) ||
+        streams.filter(stream => stream.codec_type === 'video').length !== 1 ||
+        streams.some(stream => stream.codec_type !== 'video' && stream.codec_name !== 'aac')) {
+      throw fail(422, 'Use an MP4 with one H.264 video track and optional AAC audio.');
+    }
+    const duration = Math.max(Number(metadata.format?.duration), Number(video.duration));
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 60) {
+      throw fail(422, 'Test clips must be 60 seconds or shorter.');
+    }
+    return duration;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
 
 function firebaseServices(env) {
   let webConfig, auth, db;
@@ -58,6 +102,7 @@ function createStorage(env) {
     region: 'auto',
     forcePathStyle: true,
     maxAttempts: 2,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
     endpoint: env.R2_ENDPOINT,
     credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
   });
@@ -109,7 +154,7 @@ export function createApi({
   }
 
   app.disable('x-powered-by');
-  app.use(cors({ origin: frontendOrigin, methods: ['GET', 'POST', 'DELETE'], allowedHeaders: ['Authorization', 'Content-Type'] }));
+  app.use(cors({ origin: frontendOrigin, methods: ['GET', 'POST', 'DELETE'], allowedHeaders: ['Authorization', 'Content-Type', 'X-NinjaClips-Upload'] }));
   app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(express.json({ limit: '16kb' }));
 
@@ -157,7 +202,9 @@ export function createApi({
     const ready = configured && (!probeFirebase || firebase === 'connected');
     res.status(ready ? 200 : 503).json({
       service: 'ninjaclips-api', configured, firebase, r2: r2Status,
-      testMediaEnabled: ready && testMedia && r2Status === 'connected', uploadsEnabled: false,
+      testMediaEnabled: ready && testMedia && r2Status === 'connected',
+      testUploadsEnabled: (ready && testMedia && r2Status === 'connected') || undefined,
+      uploadsEnabled: false,
     });
   });
 
@@ -190,7 +237,10 @@ export function createApi({
       name: member.name, avatar: member.avatar, status: member.status, requestedRole: member.requestedRole,
       students: isParent(member) ? member.students ?? [] : undefined,
     } : null;
-    res.json({ admin: req.admin, member: profile });
+    res.json({
+      admin: req.admin, member: profile,
+      testUploadsEnabled: req.admin && testMedia && r2Status === 'connected',
+    });
   });
 
   app.post('/v1/membership', async (req, res) => {
@@ -279,6 +329,49 @@ export function createApi({
     }));
     res.json(summaries);
   });
+
+  app.post('/v1/admin/test-clips', admin, media,
+    express.raw({ type: 'video/mp4', limit: '12mb', inflate: false }), async (req, res) => {
+      let metadata;
+      try {
+        metadata = JSON.parse(decodeURIComponent(req.get('X-NinjaClips-Upload') || ''));
+      } catch {
+        throw fail(400, 'Test clip details are required.');
+      }
+      const caption = typeof metadata?.caption === 'string' ? metadata.caption.trim() : '';
+      const instrument = metadata?.instrument;
+      if (!caption || caption.length > 100 || !instruments.includes(instrument) || metadata?.testOnly !== true) {
+        throw fail(400, 'Enter a title and instrument, and confirm this is a test clip.');
+      }
+      const duration = await testVideoDuration(req.body);
+      const key = `test/${randomUUID()}.mp4`;
+      const ref = clips().doc();
+      await ref.create({
+        key, name: 'Admin test', caption, instrument, category: 'Test clip', status: 'uploading',
+        testOnly: true, duration, uploadedBy: req.user.uid, createdAt: FieldValue.serverTimestamp(),
+      });
+      try {
+        await storage.send(new PutObjectCommand({
+          Bucket: bucket, Key: key, Body: req.body, ContentType: 'video/mp4', CacheControl: 'private, no-store',
+        }), { abortSignal: AbortSignal.timeout(12000) });
+        await ref.update({ status: 'pending' });
+      } catch (error) {
+        // A write response can be lost after Firestore has committed the review entry.
+        const state = await ref.get().then(doc => doc.data()?.status).catch(() => undefined);
+        if (state === 'uploading') {
+          try {
+            await storage.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), {
+              abortSignal: AbortSignal.timeout(3500),
+            });
+            await ref.delete();
+          } catch {
+            console.error('NinjaClips could not clean up an incomplete test upload.');
+          }
+        }
+        if (state !== 'pending') throw error;
+      }
+      res.status(201).json({ id: ref.id, status: 'pending' });
+    });
 
   app.get('/v1/admin/clips', admin, async (_req, res) => {
     if (!testMedia || r2Status !== 'connected') return res.json([]);

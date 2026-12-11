@@ -14,6 +14,14 @@ registry="${region}-docker.pkg.dev"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+test_media=false
+if [[ "${1:-}" == --with-r2-test-uploads && "$#" == 1 ]]; then
+  test_media=true
+elif (( $# != 0 )); then
+  printf 'Usage: bash api/deploy-cloud-run.sh [--with-r2-test-uploads]\n' >&2
+  exit 2
+fi
+
 billing_enabled="$(gcloud billing projects describe "$project" --format='value(billingEnabled)')"
 if [[ "${billing_enabled,,}" != true ]]; then
   printf 'Enable billing for the NinjaClips project, then rerun the script.\n' >&2
@@ -21,7 +29,7 @@ if [[ "${billing_enabled,,}" != true ]]; then
 fi
 
 # Fetch the public web configuration and look up the verified Firebase account.
-config="$(curl -fsS --retry 2 --max-time 45 https://ninjaclips-api.onrender.com/auth/config |
+config="$(curl -fsS --retry 2 --max-time 45 https://ninjaclips-api-luz6n6cshq-bq.a.run.app/auth/config |
   jq -ce --arg project "$project" 'select(.projectId == $project and .apiKey and .appId and .authDomain)')"
 
 access_token="$(gcloud auth print-access-token)"
@@ -53,16 +61,52 @@ if ! gcloud artifacts repositories describe "$repository" --project "$project" -
     --repository-format=docker --description 'NinjaClips API images'
 fi
 
+secret_flags=()
+r2_setting=''
+if [[ "$test_media" == true ]]; then
+  read -r -p 'R2 S3 API endpoint: ' r2_endpoint
+  if [[ ! "$r2_endpoint" =~ ^https://[[:xdigit:]]{32}(\.(eu|fedramp))?\.r2\.cloudflarestorage\.com/?$ ]]; then
+    printf 'Paste the HTTPS S3 API endpoint from the R2 dashboard.\n' >&2
+    exit 1
+  fi
+  read -r -s -p 'R2 Access Key ID (input hidden): ' r2_access_key
+  printf '\n'
+  read -r -s -p 'R2 Secret Access Key (input hidden): ' r2_secret
+  printf '\n'
+  if [[ ! "$r2_access_key" =~ ^[[:xdigit:]]{32}$ || ! "$r2_secret" =~ ^[[:xdigit:]]{64}$ ]]; then
+    printf 'Use the Access Key ID and Secret Access Key shown together in Cloudflare R2.\n' >&2
+    exit 1
+  fi
+
+  gcloud services enable secretmanager.googleapis.com --project "$project"
+  save_secret() {
+    local name="$1" version
+    if ! gcloud secrets describe "$name" --project "$project" >/dev/null 2>&1; then
+      gcloud secrets create "$name" --project "$project" --replication-policy=automatic --quiet >&2
+    fi
+    version="$(gcloud secrets versions add "$name" --project "$project" --data-file=- --format='value(name)')"
+    gcloud secrets add-iam-policy-binding "$name" --project "$project" \
+      --member "serviceAccount:${runtime_account}" --role roles/secretmanager.secretAccessor --format=none >&2
+    printf '%s' "${version##*/}"
+  }
+  key_version="$(printf '%s' "$r2_access_key" | save_secret ninjaclips-r2-access-key-id)"
+  secret_version="$(printf '%s' "$r2_secret" | save_secret ninjaclips-r2-secret-access-key)"
+  unset r2_access_key r2_secret
+  [[ "$key_version" =~ ^[0-9]+$ && "$secret_version" =~ ^[0-9]+$ ]]
+  r2_setting="|R2_ENDPOINT=${r2_endpoint}"
+  secret_flags=(--update-secrets "R2_ACCESS_KEY_ID=ninjaclips-r2-access-key-id:${key_version},R2_SECRET_ACCESS_KEY=ninjaclips-r2-secret-access-key:${secret_version}")
+fi
+
 image="${registry}/${project}/${repository}/${service}:$(git rev-parse --short=12 HEAD)"
 gcloud auth configure-docker "$registry" --quiet
 docker build --platform linux/amd64 --tag "$image" .
 docker push "$image"
 
-settings="^|^FIREBASE_USE_ADC=true|ENABLE_TEST_MEDIA=false|FRONTEND_ORIGIN=${frontend}|R2_BUCKET_NAME=ninjaclips-videos|NINJACLIPS_ADMIN_UIDS=${admin_uid}|FIREBASE_WEB_CONFIG=${config}"
+settings="^|^FIREBASE_USE_ADC=true|ENABLE_TEST_MEDIA=${test_media}|FRONTEND_ORIGIN=${frontend}|R2_BUCKET_NAME=ninjaclips-videos|NINJACLIPS_ADMIN_UIDS=${admin_uid}|FIREBASE_WEB_CONFIG=${config}${r2_setting}"
 gcloud run deploy "$service" --project "$project" --region "$region" --image "$image" \
   --service-account "$runtime_account" --no-invoker-iam-check \
   --cpu 1 --memory 512Mi --cpu-throttling --min 0 --max 2 --timeout 30s \
-  --update-env-vars "$settings" --quiet
+  --update-env-vars "$settings" "${secret_flags[@]}" --quiet
 
 url="$(gcloud run services describe "$service" --project "$project" --region "$region" --format='value(status.url)')"
 [[ "$url" == https://*.run.app ]]
@@ -72,13 +116,15 @@ printf '\nCloud Run URL: %s\n' "$url"
 health=''
 for attempt in {1..8}; do
   if health="$(curl -sS --max-time 22 "$url/health")" &&
-     jq -e '.configured == true and .firebase == "connected" and .uploadsEnabled == false and .testMediaEnabled == false' \
-       <<< "$health" >/dev/null; then
+     jq -e --argjson test "$test_media" '
+       .configured == true and .firebase == "connected" and .uploadsEnabled == false
+       and .testMediaEnabled == $test and (if $test then .r2 == "connected" and .testUploadsEnabled == true else true end)
+     ' <<< "$health" >/dev/null; then
     break
   fi
   if (( attempt == 8 )); then
-    printf 'Cloud Run deployed, but the Firebase runtime check did not pass.\n' >&2
-    jq -c '{configured, firebase, r2, uploadsEnabled}' <<< "$health" >&2 || true
+    printf 'Cloud Run deployed, but the requested Firebase or R2 checks did not pass.\n' >&2
+    jq -c '{configured, firebase, r2, testUploadsEnabled, uploadsEnabled}' <<< "$health" >&2 || true
     exit 1
   fi
   sleep 8
@@ -91,5 +137,7 @@ curl -fsS --max-time 15 -o /dev/null -D - -X OPTIONS \
   -H 'Access-Control-Request-Headers: Authorization' "$url/v1/me" |
   tr -d '\r' | grep -Fxi "Access-Control-Allow-Origin: ${frontend}" >/dev/null
 
-printf 'Firebase runtime access verified, unauthenticated requests rejected, and uploads disabled.\n'
-printf 'Send this Cloud Run URL so NinjaClips can be switched to it: %s\n' "$url"
+printf 'Firebase runtime access verified, unauthenticated requests rejected, and student uploads disabled.\n'
+if [[ "$test_media" == true ]]; then
+  printf 'R2 is connected and administrator test uploads are enabled.\n'
+fi

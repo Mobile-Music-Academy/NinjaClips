@@ -41,10 +41,23 @@ Keep the Google Cloud policy blocking service account keys enforced. The API sup
 
 Once the runtime identity is set up, verify a live approved sign-in and membership decision. The `configured` health field checks whether the application loaded its settings. On Cloud Run, `firebase: connected` also confirms that the runtime can read Firebase Auth and Firestore.
 
+## Connect private R2 and enable administrator test uploads
+
+Keep public bucket access disabled. In [Cloudflare R2](https://dash.cloudflare.com/?to=/:account/r2), create a token with **Object Read & Write** access scoped only to `ninjaclips-videos`. Have the S3 API endpoint, Access Key ID and matching Secret Access Key ready.
+
+From the current checkout in Google Cloud Shell, run:
+
+```sh
+bash api/deploy-cloud-run.sh --with-r2-test-uploads
+```
+
+The script accepts the two S3 credentials through hidden-input prompts, stores them in Google Secret Manager, and deploys the API with those versions pinned. It only reports success if the private R2 bucket check passes. Admins can upload an MP4 with H.264 video and optional AAC audio through **Review → Clip Review → Upload a test clip**. Test uploads are limited to 60 seconds and 12 MB. After approval the clip appears only in the administrator feed. Use footage with no students or identifying details. Member uploads remain disabled.
+
 ## Verification
 
 ```sh
 npm --prefix api ci
+# ffmpeg and ffprobe must be on PATH for the media tests.
 firebase emulators:exec --project demo-ninjaclips --only auth,firestore 'npm --prefix api test'
 ```
 
