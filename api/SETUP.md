@@ -51,7 +51,9 @@ From the current checkout in Google Cloud Shell, run:
 bash api/deploy-cloud-run.sh --with-r2-test-uploads
 ```
 
-The script accepts the two S3 credentials through hidden-input prompts, stores them in Google Secret Manager, and deploys the API with those versions pinned. It only reports success if the private R2 bucket check passes. Admins can upload an MP4 with H.264 video and optional AAC audio through **Review → Clip Review → Upload a test clip**. Test uploads are limited to 60 seconds and 12 MB. After approval the clip appears only in the administrator feed. Use footage with no students or identifying details. Member uploads remain disabled.
+To enter the keys in the Google Cloud console instead, enable the [Secret Manager API](https://console.cloud.google.com/apis/library/secretmanager.googleapis.com?project=ninjaclips). In [Secret Manager](https://console.cloud.google.com/security/secret-manager?project=ninjaclips), save the S3 access key ID as `ninjaclips-r2-access-key-id` and its matching secret access key as `ninjaclips-r2-secret-access-key`. Then run `bash api/deploy-cloud-run.sh --with-r2-secrets`. In this mode the script asks for the endpoint and uses only version metadata to configure Cloud Run.
+
+The interactive mode accepts S3 credentials through hidden prompts and stores them in Secret Manager. Both modes deploy the API with pinned secret versions. It only reports success if the private R2 bucket check passes. Admins can upload an MP4 with H.264 video and optional AAC audio through **Review → Clip Review → Upload a test clip**. Test uploads are limited to 60 seconds and 12 MB. After approval the clip appears only in the administrator feed. Use footage with no students or identifying details. Member uploads remain disabled.
 
 ## Verification
 

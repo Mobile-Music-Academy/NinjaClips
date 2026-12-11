@@ -15,18 +15,32 @@ registry="${region}-docker.pkg.dev"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 test_media=false
-if [[ "${1:-}" == --with-r2-test-uploads && "$#" == 1 ]]; then
-  test_media=true
-elif (( $# != 0 )); then
-  printf 'Usage: bash api/deploy-cloud-run.sh [--with-r2-test-uploads]\n' >&2
-  exit 2
-fi
+use_saved_secrets=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--with-r2-test-uploads) test_media=true ;;
+  1:--with-r2-secrets) test_media=true; use_saved_secrets=true ;;
+  *) printf 'Usage: bash api/deploy-cloud-run.sh [--with-r2-test-uploads | --with-r2-secrets]\n' >&2; exit 2 ;;
+esac
 
 billing_enabled="$(gcloud billing projects describe "$project" --format='value(billingEnabled)')"
 if [[ "${billing_enabled,,}" != true ]]; then
   printf 'Enable billing for the NinjaClips project, then rerun the script.\n' >&2
   exit 1
 fi
+
+required_services=(run.googleapis.com artifactregistry.googleapis.com)
+if [[ "$test_media" == true ]]; then required_services+=(secretmanager.googleapis.com); fi
+enabled_services="$(gcloud services list --enabled --project "$project" --format='value(config.name)')"
+for required_service in "${required_services[@]}"; do
+  if ! grep -Fxq "$required_service" <<< "$enabled_services"; then
+    if ! gcloud services enable "$required_service" --project "$project"; then
+      printf 'Enable this API in the Google Cloud console and rerun:\nhttps://console.cloud.google.com/apis/library/%s?project=%s\n' \
+        "$required_service" "$project" >&2
+      exit 1
+    fi
+  fi
+done
 
 # Fetch the public web configuration and look up the verified Firebase account.
 config="$(curl -fsS --retry 2 --max-time 45 https://ninjaclips-api-luz6n6cshq-bq.a.run.app/auth/config |
@@ -44,8 +58,6 @@ admin_uid="$(printf 'Authorization: Bearer %s\n' "$access_token" |
     | .localId | select(test("^[A-Za-z0-9_-]{1,128}$"))
   ')"
 unset access_token
-
-gcloud services enable run.googleapis.com artifactregistry.googleapis.com --project "$project"
 
 if ! gcloud iam service-accounts describe "$runtime_account" --project "$project" >/dev/null 2>&1; then
   gcloud iam service-accounts create "$runtime_name" \
@@ -69,32 +81,50 @@ if [[ "$test_media" == true ]]; then
     printf 'Paste the HTTPS S3 API endpoint from the R2 dashboard.\n' >&2
     exit 1
   fi
-  read -r -s -p 'R2 Access Key ID (input hidden): ' r2_access_key
-  printf '\n'
-  read -r -s -p 'R2 Secret Access Key (input hidden): ' r2_secret
-  printf '\n'
-  if [[ ! "$r2_access_key" =~ ^[[:xdigit:]]{32}$ || ! "$r2_secret" =~ ^[[:xdigit:]]{64}$ ]]; then
-    printf 'Use the Access Key ID and Secret Access Key shown together in Cloudflare R2.\n' >&2
-    exit 1
+  key_name=ninjaclips-r2-access-key-id
+  secret_name=ninjaclips-r2-secret-access-key
+
+  if [[ "$use_saved_secrets" == true ]]; then
+    enabled_version() {
+      gcloud secrets versions list "$1" --project "$project" --filter='state=ENABLED' \
+        --sort-by='~createTime' --limit=1 --format='value(name)'
+    }
+    key_version="$(enabled_version "$key_name")"
+    secret_version="$(enabled_version "$secret_name")"
+    if [[ -z "$key_version" || -z "$secret_version" ]]; then
+      printf 'Add an enabled version to both NinjaClips R2 secrets in Secret Manager.\n' >&2
+      exit 1
+    fi
+  else
+    read -r -s -p 'R2 Access Key ID (input hidden): ' r2_access_key
+    printf '\n'
+    read -r -s -p 'R2 Secret Access Key (input hidden): ' r2_secret
+    printf '\n'
+    if [[ ! "$r2_access_key" =~ ^[[:xdigit:]]{32}$ || ! "$r2_secret" =~ ^[[:xdigit:]]{64}$ ]]; then
+      printf 'Use the Access Key ID and Secret Access Key shown together in Cloudflare R2.\n' >&2
+      exit 1
+    fi
+    save_secret() {
+      local name="$1"
+      if ! gcloud secrets describe "$name" --project "$project" >/dev/null 2>&1; then
+        gcloud secrets create "$name" --project "$project" --replication-policy=automatic --quiet >&2
+      fi
+      gcloud secrets versions add "$name" --project "$project" --data-file=- --format='value(name)'
+    }
+    key_version="$(printf '%s' "$r2_access_key" | save_secret "$key_name")"
+    secret_version="$(printf '%s' "$r2_secret" | save_secret "$secret_name")"
+    unset r2_access_key r2_secret
   fi
 
-  gcloud services enable secretmanager.googleapis.com --project "$project"
-  save_secret() {
-    local name="$1" version
-    if ! gcloud secrets describe "$name" --project "$project" >/dev/null 2>&1; then
-      gcloud secrets create "$name" --project "$project" --replication-policy=automatic --quiet >&2
-    fi
-    version="$(gcloud secrets versions add "$name" --project "$project" --data-file=- --format='value(name)')"
-    gcloud secrets add-iam-policy-binding "$name" --project "$project" \
-      --member "serviceAccount:${runtime_account}" --role roles/secretmanager.secretAccessor --format=none >&2
-    printf '%s' "${version##*/}"
-  }
-  key_version="$(printf '%s' "$r2_access_key" | save_secret ninjaclips-r2-access-key-id)"
-  secret_version="$(printf '%s' "$r2_secret" | save_secret ninjaclips-r2-secret-access-key)"
-  unset r2_access_key r2_secret
+  key_version="${key_version##*/}"
+  secret_version="${secret_version##*/}"
   [[ "$key_version" =~ ^[0-9]+$ && "$secret_version" =~ ^[0-9]+$ ]]
+  for name in "$key_name" "$secret_name"; do
+    gcloud secrets add-iam-policy-binding "$name" --project "$project" \
+      --member "serviceAccount:${runtime_account}" --role roles/secretmanager.secretAccessor --format=none
+  done
   r2_setting="|R2_ENDPOINT=${r2_endpoint}"
-  secret_flags=(--update-secrets "R2_ACCESS_KEY_ID=ninjaclips-r2-access-key-id:${key_version},R2_SECRET_ACCESS_KEY=ninjaclips-r2-secret-access-key:${secret_version}")
+  secret_flags=(--update-secrets "R2_ACCESS_KEY_ID=${key_name}:${key_version},R2_SECRET_ACCESS_KEY=${secret_name}:${secret_version}")
 fi
 
 image="${registry}/${project}/${repository}/${service}:$(git rev-parse --short=12 HEAD)"
