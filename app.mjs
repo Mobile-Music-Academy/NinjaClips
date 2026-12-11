@@ -129,7 +129,11 @@ function renderFeed() {
 }
 
 function testUploadForm() {
-  if (!account?.testUploadsEnabled) return '';
+  if (!account?.testUploadsEnabled) {
+    return `<section class="card"><h2>Upload a test clip</h2>
+      <p>Test uploads are unavailable until the API connects to private R2 storage. Use Refresh to check again.</p>
+      <button type="button" disabled>Upload for review</button></section>`;
+  }
   return `<section class="card"><h2>Upload a test clip</h2>
     <p>Use a test clip with no student footage or identifying details. MP4 (H.264), up to 60 seconds and 12 MB.</p>
     <form id="test-upload">
@@ -298,7 +302,10 @@ root.addEventListener('click', event => {
     if (button.id === 'sign-in') await firebase.login();
     else if (button.id === 'sign-out') await firebase.logout();
     else if (button.id === 'retry') await (user ? refreshAccount() : connect());
-    else if (button.id === 'refresh') await (tab === 'admin' ? openTab(tab) : refreshAccount());
+    else if (button.id === 'refresh') {
+      if (tab === 'admin' && reviewTab === 'users') await openTab(tab);
+      else await refreshAccount();
+    }
     else if (button.id === 'edit-avatar') {
       avatarStudentId = undefined;
       draft = profile().avatar;
