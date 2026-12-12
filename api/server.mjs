@@ -110,7 +110,7 @@ function createStorage(env) {
 
 export function createApi({
   auth, db, webConfig, storage, adminIds = new Set(),
-  frontendOrigin = 'https://ninjaclips.onrender.com', testMedia = false, probeFirebase = false,
+  frontendOrigin = 'https://ninjaclips.onrender.com', testMedia = false, studentMedia = false, probeFirebase = false,
 }) {
   const app = express();
   let r2Status = storage ? 'checking' : 'unconfigured';
@@ -165,6 +165,7 @@ export function createApi({
     ? next() : next(fail(403, 'Membership approval required.'));
   const media = (req, res, next) => testMedia && r2Status === 'connected'
     ? next() : next(fail(503, 'Test media is unavailable.'));
+  const studentUpload = (req,res,next) => studentMedia && r2Status === 'connected' && req.member?.status === 'approved' && req.member.requestedRole === 'student' && req.member.uploadConsent === true ? next() : next(fail(403, 'Student upload permission and recorded guardian consent required.'));
   const isParent = member => member?.status === 'approved' && member.requestedRole === 'parent';
   const readName = value => {
     const name = typeof value === 'string' ? value.trim() : '';
@@ -204,7 +205,7 @@ export function createApi({
       service: 'ninjaclips-api', configured, firebase, r2: r2Status,
       testMediaEnabled: ready && testMedia && r2Status === 'connected',
       testUploadsEnabled: (ready && testMedia && r2Status === 'connected') || undefined,
-      uploadsEnabled: false,
+      uploadsEnabled: ready && studentMedia && r2Status === 'connected',
     });
   });
 
@@ -240,6 +241,7 @@ export function createApi({
     res.json({
       admin: req.admin, member: profile,
       testUploadsEnabled: req.admin && testMedia && r2Status === 'connected',
+      studentUploadsEnabled: studentMedia && r2Status === 'connected' && member?.status === 'approved' && member.requestedRole === 'student' && member.uploadConsent === true,
     });
   });
 
@@ -299,8 +301,8 @@ export function createApi({
   app.get('/v1/admin/members', admin, async (_req, res) => {
     const snap = await members().where('status', 'in', ['pending', 'approved', 'rejected', 'suspended']).get();
     res.json(snap.docs.map(doc => {
-      const { name, email, status, requestedRole } = doc.data();
-      return { id: doc.id, name, email, status, requestedRole };
+      const { name, email, status, requestedRole, uploadConsent } = doc.data();
+      return { id: doc.id, name, email, status, requestedRole, uploadConsent: uploadConsent === true };
     }));
   });
 
@@ -319,15 +321,32 @@ export function createApi({
     res.json({ ok: true });
   });
 
-  // Student clips have no upload or delivery routes during this stage.
+  app.post('/v1/admin/members/:id/consent', admin, async (req,res) => {
+    if (!validId(req.params.id) || typeof req.body?.granted !== 'boolean') throw fail(400,'Invalid consent decision.');
+    const ref = members().doc(req.params.id);
+    await db.runTransaction(async tx => {
+      const member = (await tx.get(ref)).data();
+      if (member?.status !== 'approved' || member.requestedRole !== 'student') throw fail(400,'Approved student required.');
+      tx.update(ref,{uploadConsent:req.body.granted,consentRecordedBy:req.user.uid,consentRecordedAt:FieldValue.serverTimestamp()});
+    });
+    res.json({ok:true});
+  });
+  async function visibleStudentClip(clip) {
+    if (!studentMedia || clip?.testOnly !== false || !/^student\/[a-f0-9-]{36}\.mp4$/i.test(clip.key ?? '') || !validId(clip.uploadedBy)) return false;
+    const owner = (await members().doc(clip.uploadedBy).get()).data();
+    return owner?.status === 'approved' && owner.uploadConsent === true;
+  }
+  const canSee = async (req,clip) => clip?.testOnly === true ? req.admin && testMedia : await visibleStudentClip(clip);
+
   app.get('/v1/feed', approved, async (req, res) => {
-    if (!req.admin || !testMedia || r2Status !== 'connected') return res.json([]);
+    if (r2Status !== 'connected' || !(studentMedia || (req.admin && testMedia))) return res.json([]);
     const snap = await clips().where('status', '==', 'approved').limit(50).get();
-    const summaries = await Promise.all(snap.docs.filter(doc => doc.data().testOnly === true).map(async doc => {
+    const summaries = await Promise.all(snap.docs.map(async doc => {
+      if (!await canSee(req,doc.data())) return null;
       const saved = await doc.ref.collection('reactions').doc(req.user.uid).get();
       return { ...testClipSummary(doc), reaction: saved.data()?.value ?? null };
     }));
-    res.json(summaries);
+    res.json(summaries.filter(Boolean));
   });
 
   app.post('/v1/admin/test-clips', admin, media,
@@ -373,26 +392,71 @@ export function createApi({
       res.status(201).json({ id: ref.id, status: 'pending' });
     });
 
+  app.post('/v1/student/clips', studentUpload,
+    express.raw({ type: 'video/mp4', limit: '12mb', inflate: false }), async (req, res) => {
+      let metadata;
+      try {
+        metadata = JSON.parse(decodeURIComponent(req.get('X-NinjaClips-Upload') || ''));
+      } catch {
+        throw fail(400, 'Test clip details are required.');
+      }
+      const caption = typeof metadata?.caption === 'string' ? metadata.caption.trim() : '';
+      const instrument = metadata?.instrument;
+      if (!caption || caption.length > 100 || !instruments.includes(instrument) || metadata?.ownPerformance !== true) {
+        throw fail(400, 'Enter a title and instrument and confirm this is your own performance with no other people.');
+      }
+      const duration = await testVideoDuration(req.body);
+      const key = `student/${randomUUID()}.mp4`;
+      const ref = clips().doc();
+      await ref.create({
+        key, name: req.member.name, avatar: normalizeAvatar(req.member.avatar), caption, instrument, category: 'Student performance', status: 'uploading',
+        testOnly: false, duration, uploadedBy: req.user.uid, createdAt: FieldValue.serverTimestamp(),
+      });
+      try {
+        await storage.send(new PutObjectCommand({
+          Bucket: bucket, Key: key, Body: req.body, ContentType: 'video/mp4', CacheControl: 'private, no-store',
+        }), { abortSignal: AbortSignal.timeout(12000) });
+        await ref.update({ status: 'pending' });
+      } catch (error) {
+        // A write response can be lost after Firestore has committed the review entry.
+        const state = await ref.get().then(doc => doc.data()?.status).catch(() => undefined);
+        if (state === 'uploading') {
+          try {
+            await storage.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), {
+              abortSignal: AbortSignal.timeout(3500),
+            });
+            await ref.delete();
+          } catch {
+            console.error('NinjaClips could not clean up an incomplete test upload.');
+          }
+        }
+        if (state !== 'pending') throw error;
+      }
+      res.status(201).json({ id: ref.id, status: 'pending' });
+    });
+
   app.get('/v1/admin/clips', admin, async (_req, res) => {
-    if (!testMedia || r2Status !== 'connected') return res.json([]);
+    if ((!testMedia && !studentMedia) || r2Status !== 'connected') return res.json([]);
     const snap = await clips().where('status', '==', 'pending').limit(100).get();
-    res.json(snap.docs.filter(doc => doc.data().testOnly === true).map(testClipSummary));
+    const visible = await Promise.all(snap.docs.map(async doc => await canSee(_req,doc.data()) ? testClipSummary(doc) : null));
+    res.json(visible.filter(Boolean));
   });
 
-  async function getTestClip(id) {
+  async function getClip(id) {
     if (!validId(id)) throw fail(400, 'Invalid clip ID.');
     const ref = clips().doc(id);
     const clip = (await ref.get()).data();
-    if (clip?.testOnly !== true || !/^test\/[a-f0-9-]{36}\.mp4$/i.test(clip.key ?? '')) {
+    if (!clip || !((clip.testOnly === true && /^test\/[a-f0-9-]{36}\.mp4$/i.test(clip.key ?? '')) || (clip.testOnly === false && /^student\/[a-f0-9-]{36}\.mp4$/i.test(clip.key ?? '')))) {
       throw fail(404, 'Test clip unavailable.');
     }
     return { ref, clip };
   }
 
-  app.post('/v1/admin/clips/:id', admin, media, async (req, res) => {
+  app.post('/v1/admin/clips/:id', admin, async (req, res) => {
     const status = req.body?.status;
     if (!['approved', 'rejected'].includes(status)) throw fail(400, 'Invalid clip decision.');
-    const { ref } = await getTestClip(req.params.id);
+    const { ref, clip } = await getClip(req.params.id);
+    if (r2Status !== 'connected' || !await canSee(req,clip)) throw fail(404,'Clip unavailable.');
     await db.runTransaction(async transaction => {
       if ((await transaction.get(ref)).data()?.status !== 'pending') throw fail(409, 'Clip already reviewed.');
       transaction.update(ref, { status, reviewedBy: req.user.uid, reviewedAt: FieldValue.serverTimestamp() });
@@ -400,10 +464,11 @@ export function createApi({
     res.json({ ok: true });
   });
 
-  app.post('/v1/clips/:id/reaction', admin, media, async (req, res) => {
+  app.post('/v1/clips/:id/reaction', approved, async (req, res) => {
     const value = req.body?.value;
     if (value !== null && !reactions.includes(value)) throw fail(400, 'Invalid musical reaction.');
-    const { ref } = await getTestClip(req.params.id);
+    const { ref, clip } = await getClip(req.params.id);
+    if (r2Status !== 'connected' || !await canSee(req,clip)) throw fail(403,'Clip unavailable.');
     const reaction = ref.collection('reactions').doc(req.user.uid);
     await db.runTransaction(async transaction => {
       if ((await transaction.get(ref)).data()?.status !== 'approved') throw fail(404, 'Test clip unavailable.');
@@ -413,17 +478,19 @@ export function createApi({
     res.json({ value });
   });
 
-  app.get('/v1/clips/:id/play', admin, media, async (req, res) => {
-    const { clip } = await getTestClip(req.params.id);
-    if (!['pending', 'approved'].includes(clip.status)) throw fail(404, 'Test clip unavailable.');
+  app.get('/v1/clips/:id/play', approved, async (req, res) => {
+    const { clip } = await getClip(req.params.id);
+    if (r2Status !== 'connected' || !await canSee(req,clip)) throw fail(403,'Clip unavailable.');
+    if (!(clip.status === 'approved' || (req.admin && clip.status === 'pending'))) throw fail(404, 'Test clip unavailable.');
     const url = await getSignedUrl(storage, new GetObjectCommand({
       Bucket: bucket, Key: clip.key, ResponseCacheControl: 'private, no-store',
     }), { expiresIn: 60 });
     res.json({ url, expiresIn: 60 });
   });
 
-  app.delete('/v1/admin/clips/:id', admin, media, async (req, res) => {
-    const { ref, clip } = await getTestClip(req.params.id);
+  app.delete('/v1/admin/clips/:id', admin, async (req, res) => {
+    const { ref, clip } = await getClip(req.params.id);
+    if (r2Status !== 'connected') throw fail(503,'Storage unavailable.');
     await ref.update({ status: 'deleting' });
     await storage.send(new DeleteObjectCommand({ Bucket: bucket, Key: clip.key }));
     await db.recursiveDelete(ref);
@@ -440,8 +507,8 @@ export function createApi({
 }
 
 function testClipSummary(doc) {
-  const { name, caption, instrument, category, status } = doc.data();
-  return { id: doc.id, name, caption, instrument, category, status };
+  const { name, caption, instrument, category, status, avatar } = doc.data();
+  return { id: doc.id, name, caption, instrument, category, status, avatar };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -455,6 +522,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     adminIds: new Set((env.NINJACLIPS_ADMIN_UIDS || '').split(',').map(uid => uid.trim()).filter(validId)),
     frontendOrigin: env.FRONTEND_ORIGIN,
     testMedia: env.ENABLE_TEST_MEDIA === 'true',
+    studentMedia: env.ENABLE_STUDENT_MEDIA === 'true',
     probeFirebase: env.FIREBASE_USE_ADC === 'true' && Boolean(env.K_SERVICE),
   }).listen(Number(env.PORT) || 10000, '0.0.0.0');
 }

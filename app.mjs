@@ -88,7 +88,7 @@ function render() {
       <form id="profile-form"><label>Display name<input name="name" maxlength="30" required value="${escape(name)}"></label><button>Save name</button></form>
       <p><button id="sign-out" class="secondary">Sign out</button></p></section>` + studentProfiles();
   } else if (tab === 'upload') {
-    root.innerHTML = '<section class="feed-heading"><div class="eyebrow">SHARE YOUR MUSIC</div><h1>Upload a clip</h1><p>Submit a performance for review.</p></section>' + (account?.admin ? testUploadForm() : '<section class="card empty feed-empty"><h2>Uploads are not open yet</h2><p>Student and member uploads will be available once consent and video safety checks are ready.</p></section>');
+    root.innerHTML = '<section class="feed-heading"><div class="eyebrow">SHARE YOUR MUSIC</div><h1>Upload a clip</h1><p>Submit a performance for review.</p></section>' + (account?.admin ? testUploadForm() : account?.studentUploadsEnabled ? studentUploadForm() : '<section class="card empty feed-empty"><h2>Uploads are not open yet</h2><p>Ask MMA to record guardian consent and enable your student upload permission.</p></section>');
   } else if (tab === 'admin') {
     renderReview();
   } else {
@@ -127,7 +127,7 @@ function renderFeed() {
   const explore = tab === 'explore';
   const visible = rows.filter(clip => !explore || !filter || clip.instrument === filter);
   root.innerHTML = (explore ? `<section class="feed-heading"><div class="eyebrow">DISCOVER MUSIC</div><h1>Explore</h1><label>Instrument<select id="filter"><option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '<section class="feed-heading"><div class="eyebrow">MMA COMMUNITY</div><h1>Community feed</h1><p>Music, progress and performances.</p></section>') +
-    (visible.length ? '<div class="feed-list">'+visible.map(clip => clipCard(clip, false)).join('')+'</div>' : '<section class="card empty feed-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8 6 4-6 4z"/></svg></div><h2>No clips to show yet</h2><p>Approved performances will appear here. Student uploads are currently closed.</p></section>');
+    (visible.length ? '<div class="feed-list">'+visible.map(clip => clipCard(clip, false)).join('')+'</div>' : '<section class="card empty feed-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8 6 4-6 4z"/></svg></div><h2>No clips to show yet</h2><p>Approved performances will appear here. New performances will appear after MMA approval.</p></section>');
   if (explore) document.querySelector('#filter').value = filter;
   else if (visible.length) startFeed();
 }
@@ -194,6 +194,9 @@ document.addEventListener('visibilitychange',()=>{
   else if(tab==='feed' && activeCard && feedVideo) void feedVideo.play().catch(()=>{});
 });
 
+function studentUploadForm() {
+  return '<section class="card"><h2>Share your performance</h2><p>MP4 (H.264), up to 60 seconds and 12 MB. Every clip requires MMA review before publication.</p><form id="student-upload"><label>Caption<input name="caption" maxlength="100" required></label><label>Instrument<select name="instrument">'+explorerInstruments.map(value=>'<option>'+value+'</option>').join('')+'</select></label><label>Video<input type="file" name="video" accept="video/mp4,.mp4" required></label><label><input type="checkbox" required> This is my own performance and contains no other people or personal contact details.</label><button>Submit for review</button></form></section>';
+}
 function testUploadForm() {
   if (!account?.testUploadsEnabled) {
     return `<section class="card"><h2>Upload a test clip</h2>
@@ -227,7 +230,7 @@ function renderReview() {
         ${escape(member.requestedRole || 'Membership')} · ${escape(member.status)}</p><div class="row">
         ${decisions.map(decision => `<button class="${decision === 'approved' ? 'primary' : 'danger'}"
           data-member="${escape(member.id)}" data-decision="${decision}">
-          ${{ approved: 'Approve', rejected: 'Reject', suspended: 'Suspend' }[decision]}</button>`).join('')}</div></section>`;
+          ${{ approved: 'Approve', rejected: 'Reject', suspended: 'Suspend' }[decision]}</button>`).join('')}</div>${member.status === 'approved' && member.requestedRole === 'student' ? `<p>Upload consent: ${member.uploadConsent ? 'Recorded' : 'Not recorded'}</p><button data-consent="${escape(member.id)}" data-granted="${!member.uploadConsent}" class="secondary">${member.uploadConsent ? 'Withdraw upload consent' : 'Record verified guardian consent'}</button>` : ''}</section>`;
     }).join('') || '<section class="card">No membership requests yet.</section>'
     : (rows.map(clip => clipCard(clip, true)).join('') ||
       '<section class="card">No test clips awaiting review.</section>'));
@@ -363,6 +366,7 @@ root.addEventListener('change', event => {
 root.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.type === 'submit' && button.form || busy) return;
+  if (button.dataset.consent) { void run(button,async()=>{const granted=button.dataset.granted==='true'; if(granted && !window.confirm('Confirm that MMA has independently verified and recorded the guardian’s permission for this student to upload and share videos within MMA.')) return; await api('/v1/admin/members/'+encodeURIComponent(button.dataset.consent)+'/consent',{granted}); await openTab('admin');}); return; }
   if (button.hasAttribute('data-feed-toggle')) { if(feedVideo && button.closest('.clip')===activeCard) { if(feedVideo.paused) void feedVideo.play().catch(()=>{}); else feedVideo.pause(); } return; }
   if (button.hasAttribute('data-feed-sound')) { if(feedVideo && button.closest('.clip')===activeCard) { feedMuted=!feedVideo.muted; feedVideo.muted=feedMuted; button.textContent=feedMuted?'Sound off':'Sound on'; button.setAttribute('aria-label',feedMuted?'Turn sound on':'Mute sound'); if(feedVideo.paused) void feedVideo.play().catch(()=>{}); } return; }
   const { review, member, clip, decision, play, reaction, reactionClip,
@@ -440,6 +444,11 @@ root.addEventListener('submit', event => {
     if (form.id === 'membership') {
       await api('/v1/membership', { name: fields.get('name'), role: fields.get('role') });
       await refreshAccount();
+    } else if (form.id === 'student-upload') {
+      const video=fields.get('video');
+      if(!video?.size || video.size>12*1024*1024) throw new Error('Choose an MP4 up to 12 MB.');
+      await api('/v1/student/clips',video,{caption:fields.get('caption'),instrument:fields.get('instrument'),ownPerformance:true});
+      form.reset(); status('Clip submitted for MMA review.');
     } else if (form.id === 'test-upload') {
       const video = fields.get('video');
       if (!video?.size || video.size > 12 * 1024 * 1024) throw new Error('Choose an MP4 up to 12 MB.');
