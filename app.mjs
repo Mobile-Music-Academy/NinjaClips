@@ -49,6 +49,7 @@ function profile() {
 function render() {
   const hasAccess = account?.admin || account?.member?.status === 'approved';
   nav.hidden = !hasAccess;
+  document.body.dataset.screen = !hasAccess ? 'auth' : tab;
   for (const button of nav.querySelectorAll('button')) {
     button.hidden = button.dataset.tab === 'admin' && !account?.admin;
     if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
@@ -62,7 +63,7 @@ function render() {
     root.innerHTML = `<section class="card"><h1>NinjaClips</h1><p>${escape(loadError)}</p>
       <div class="row"><button id="retry">Try again</button>${user ? '<button id="sign-out" class="secondary">Sign out</button>' : ''}</div></section>`;
   } else if (!user) {
-    root.innerHTML = '<section class="card"><h1>Sign in to NinjaClips</h1><p>For Mobile Music Academy students, teachers and parents.</p><button id="sign-in">Continue with Google</button></section>';
+    root.innerHTML = '<section class="card auth-card"><img class="auth-logo" src="mma.svg" alt="Mobile Music Academy"><div class="eyebrow">YOUR MUSIC COMMUNITY</div><h1>Welcome to NinjaClips</h1><p>Share your progress. Discover new music. Celebrate your fellow Ninjas.</p><button id="sign-in" class="google-signin"><span class="google-g" aria-hidden="true">G</span>Continue with Google</button><p class="privacy-note">Exclusive to MMA students, teachers and parents.</p></section>';
   } else if (!hasAccess) {
     const state = account?.member?.status;
     const stateMessage = {
@@ -81,9 +82,8 @@ function render() {
     root.innerHTML = avatarStudioView(draft).replace('Your avatar is saved to your NinjaTrax profile.', 'Your avatar is saved to your NinjaClips profile.');
   } else if (tab === 'profile') {
     const { name, avatar } = profile();
-    root.innerHTML = `<section class="card"><h1>Profile</h1>
-      <img class="profile-avatar" src="${escape(avatarImage(avatar))}" alt="Ninja avatar">
-      <p><button id="edit-avatar">Edit avatar</button></p>
+    root.innerHTML = `<section class="card profile-card"><div class="profile-cover"></div><div class="profile-identity"><img class="profile-avatar" src="${escape(avatarImage(avatar))}" alt="Ninja avatar">
+      <h1>${escape(name)}</h1><p class="muted">MMA ${escape(account?.member?.requestedRole || (account?.admin ? "administrator" : "member"))}</p><button id="edit-avatar" class="secondary">Edit avatar</button></div>
       <form id="profile-form"><label>Display name<input name="name" maxlength="30" required value="${escape(name)}"></label><button>Save name</button></form>
       <p><button id="sign-out" class="secondary">Sign out</button></p></section>` + studentProfiles();
   } else if (tab === 'admin') {
@@ -110,21 +110,20 @@ function studentProfiles() {
 
 function clipCard(clip, review) {
   const id = escape(clip.id);
-  return `<article class="clip"><div class="video-slot"><button data-play="${id}">Load video</button></div>
-    <p><strong>${escape(clip.name)}</strong> · ${escape(clip.instrument)} · ${escape(clip.category)}</p>
-    <p>${escape(clip.caption)}</p>${review ? `<div class="row">
-    <button data-clip="${id}" data-decision="approved">Approve</button>
-    <button class="danger" data-clip="${id}" data-decision="rejected">Reject</button></div>` :
-    `<div class="row">${reactions.map(value => `<button data-reaction="${value}" data-reaction-clip="${id}"
-      aria-pressed="${clip.reaction === value}">${value}${clip.reaction === value ? ' ✓' : ''}</button>`).join('')}</div>`}</article>`;
+  const symbols = ['👏','★','↗','♫'];
+  const avatar = clip.avatar ? '<img src="'+escape(avatarImage(clip.avatar))+'" alt="">' : '<span aria-hidden="true">'+escape((clip.name||'N').slice(0,1).toUpperCase())+'</span>';
+  return `<article class="clip ${review?'review-clip':'social-clip'}">
+    <div class="video-slot"><button data-play="${id}" class="play-video" aria-label="Play clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg><span>Play video</span></button></div>
+    <div class="clip-info"><div class="creator"><div class="creator-avatar">${avatar}</div><div><strong>${escape(clip.name)}</strong><div class="clip-tags"><span>${escape(clip.instrument)}</span><span>${escape(clip.category)}</span></div></div></div>
+    <p class="clip-caption">${escape(clip.caption)}</p>${review ? `<div class="row review-actions"><button data-clip="${id}" data-decision="approved">Approve</button><button class="danger" data-clip="${id}" data-decision="rejected">Reject</button></div>` :
+    `<div class="reaction-bar" aria-label="Musical reactions">${reactions.map((value,i) => `<button data-reaction="${value}" data-reaction-clip="${id}" aria-pressed="${clip.reaction === value}"><span aria-hidden="true">${symbols[i]}</span><small>${value}</small></button>`).join('')}</div>`}</div></article>`;
 }
 
 function renderFeed() {
   const explore = tab === 'explore';
   const visible = rows.filter(clip => !explore || !filter || clip.instrument === filter);
-  root.innerHTML = (explore ? `<section class="card"><h1>Explore</h1><label>Instrument<select id="filter">
-    <option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '') +
-    (visible.map(clip => clipCard(clip, false)).join('') || '<section class="card empty"><h1>No clips to show</h1><p>Student uploads are currently closed.</p></section>');
+  root.innerHTML = (explore ? `<section class="feed-heading"><div class="eyebrow">DISCOVER MUSIC</div><h1>Explore</h1><label>Instrument<select id="filter"><option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '<section class="feed-heading"><div class="eyebrow">MMA COMMUNITY</div><h1>Community feed</h1><p>Music, progress and performances.</p></section>') +
+    (visible.length ? '<div class="feed-list">'+visible.map(clip => clipCard(clip, false)).join('')+'</div>' : '<section class="card empty feed-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8 6 4-6 4z"/></svg></div><h2>No clips to show yet</h2><p>Approved performances will appear here. Student uploads are currently closed.</p></section>');
   if (explore) document.querySelector('#filter').value = filter;
 }
 
@@ -343,7 +342,8 @@ root.addEventListener('click', event => {
       for (const control of button.parentElement.querySelectorAll('[data-reaction]')) {
         const selected = control.dataset.reaction === value;
         control.setAttribute('aria-pressed', selected);
-        control.textContent = control.dataset.reaction + (selected ? ' ✓' : '');
+        const label = control.querySelector('small');
+        if (label) label.textContent = control.dataset.reaction;
       }
     } else if (play) {
       const data = await api('/v1/clips/' + encodeURIComponent(play) + '/play');
@@ -356,6 +356,9 @@ root.addEventListener('click', event => {
         status('The video link could not load. Try loading the video again.');
       }, { once: true });
       button.replaceWith(video);
+      for (const other of root.querySelectorAll('video')) if (other !== video) other.pause();
+      video.addEventListener('play', () => { for (const other of root.querySelectorAll('video')) if (other !== video) other.pause(); });
+      void video.play().catch(() => {});
     }
   });
 });
