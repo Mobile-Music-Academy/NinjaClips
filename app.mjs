@@ -13,7 +13,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 const titleCase = value => value[0].toUpperCase() + value.slice(1);
 
 let firebase, user, account, draft, avatarStudentId;
-let tab = 'feed', reviewTab = 'users', filter = '', rows = [];
+let tab = 'feed', reviewTab = 'users', filter = '', search = '', rows = [];
 let loading = true, busy = false, viewVersion = 0, loadError = '';
 
 function status(text = '') {
@@ -111,6 +111,27 @@ function studentProfiles() {
       <input name="name" maxlength="30" required></label><button>Add student profile</button></form>` : ''}</section>`;
 }
 
+const reactionIcons = ['👏','★','↗','♫'];
+const formatCount = n => new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}).format(Number(n)||0);
+const formatViews = n => formatCount(n)+' '+(Number(n)===1?'view':'views');
+function reactionSummary(counts={}) {
+  const values = reactions.filter(r=>Number(counts[r])>0);
+  const total = values.reduce((n,r)=>n+Number(counts[r]),0);
+  return '<span class="reaction-icons">'+values.map(r=>'<span title="'+r+': '+Number(counts[r])+'">'+reactionIcons[reactions.indexOf(r)]+'</span>').join('')+'</span><span>'+formatCount(total)+' '+(total===1?'reaction':'reactions')+'</span>';
+}
+function recordView(video, card, id) {
+  let sent=false, pending=false;
+  video.addEventListener('timeupdate',async()=>{
+    if(sent||pending||video.currentTime<Math.min(3,Number.isFinite(video.duration)?video.duration*.8:3)||video.paused||document.hidden||!card.isConnected) return;
+    pending=true;
+    try {
+      const result=await api('/v1/clips/'+encodeURIComponent(id)+'/view',{});
+      sent=true;
+      const item=rows.find(r=>r.id===id);if(item)item.viewCount=result.viewCount;
+      const label=card.querySelector('[data-view-count]');if(label)label.textContent=formatViews(result.viewCount);
+    }catch{sent=true;}finally{pending=false;}
+  });
+}
 function clipCard(clip, review) {
   const id = escape(clip.id);
   const symbols = ['👏','★','↗','♫'];
@@ -119,15 +140,16 @@ function clipCard(clip, review) {
     <div class="video-slot"><button data-play="${id}" class="play-video" aria-label="Play clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg><span>Play video</span></button></div>
     <div class="clip-info"><div class="creator"><div class="creator-avatar">${avatar}</div><div><strong>${escape(clip.name)}</strong><div class="clip-tags"><span>${escape(clip.instrument)}</span><span>${escape(clip.category)}</span></div></div></div>
     <p class="clip-caption">${escape(clip.caption)}</p>${review ? `<div class="row review-actions"><button data-clip="${id}" data-decision="approved">Approve</button><button class="danger" data-clip="${id}" data-decision="rejected">Reject</button></div>` :
-    `<div class="reaction-bar" aria-label="Musical reactions">${reactions.map((value,i) => `<button data-reaction="${value}" data-reaction-clip="${id}" aria-pressed="${clip.reaction === value}"><span aria-hidden="true">${symbols[i]}</span><small>${value}</small></button>`).join('')}</div>`}</div></article>`;
+    `<div class="social-stats"><span class="reaction-summary">${reactionSummary(clip.reactionCounts)}</span><span data-view-count>${formatViews(clip.viewCount)}</span></div><div class="reaction-bar social-actions"><button type="button" data-reaction-picker aria-expanded="false" class="reaction-trigger"><span aria-hidden="true">${clip.reaction ? symbols[reactions.indexOf(clip.reaction)] : '♡'}</span><small>${escape(clip.reaction || 'React')}</small></button><div class="reaction-picker" hidden>${reactions.map((value,i)=>`<button data-reaction="${value}" data-reaction-clip="${id}" aria-pressed="${clip.reaction === value}" title="${value}"><span aria-hidden="true">${symbols[i]}</span><small>${value}</small></button>`).join('')}</div></div>`}</div></article>`;
 }
 
 function renderFeed() {
   stopFeed();
   const explore = tab === 'explore';
-  const visible = rows.filter(clip => !explore || !filter || clip.instrument === filter);
-  root.innerHTML = (explore ? `<section class="feed-heading"><div class="eyebrow">DISCOVER MUSIC</div><h1>Explore</h1><label>Instrument<select id="filter"><option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '<section class="feed-heading"><div class="eyebrow">MMA COMMUNITY</div><h1>Community feed</h1><p>Music, progress and performances.</p></section>') +
-    (visible.length ? '<div class="feed-list">'+visible.map(clip => clipCard(clip, false)).join('')+'</div>' : '<section class="card empty feed-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8 6 4-6 4z"/></svg></div><h2>No clips to show yet</h2><p>Approved performances will appear here. New performances will appear after MMA approval.</p></section>');
+  const query = search.trim().toLowerCase();
+  const visible = rows.filter(clip => !explore || ((!filter || clip.instrument === filter) && (!query || [clip.name,clip.caption,clip.instrument,clip.category].some(value=>String(value??'').toLowerCase().includes(query)))));
+  root.innerHTML = (explore ? `<section class="feed-heading"><div class="eyebrow">DISCOVER MUSIC</div><h1>Explore</h1><label>Search clips<input id="clip-search" type="search" placeholder="Search by name, song or instrument" value="${escape(search)}" autocomplete="off"></label><label>Instrument<select id="filter"><option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '<section class="feed-heading"><div class="eyebrow">MMA COMMUNITY</div><h1>Community feed</h1><p>Music, progress and performances.</p></section>') +
+    (visible.length ? '<div class="feed-list">'+visible.map(clip => clipCard(clip, false)).join('')+'</div>' : '<section class="card empty feed-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8 6 4-6 4z"/></svg></div><h2>No clips to show</h2><p>Try a different search or instrument, or check back for new approved performances.</p></section>');
   if (explore) document.querySelector('#filter').value = filter;
   else if (visible.length) startFeed();
 }
@@ -170,6 +192,7 @@ function startFeed() {
       video.setAttribute('playsinline',''); video.src = data.url;
       feedVideo = video;
       slot.replaceChildren(video);
+      recordView(video,card,card.dataset.feedId);
       const toggle = card.querySelector('[data-feed-toggle]');
       const sound = card.querySelector('[data-feed-sound]');
       const sync = () => { toggle.textContent = video.paused ? '▶' : 'Ⅱ'; toggle.setAttribute('aria-label',video.paused?'Play video':'Pause video'); sound.textContent = video.muted?'Sound off':'Sound on'; sound.setAttribute('aria-label',video.muted?'Turn sound on':'Mute sound'); };
@@ -296,7 +319,7 @@ async function connect() {
     authSdk.onAuthStateChanged(auth, currentUser => {
       user = currentUser;
       tab = 'feed';
-      filter = '';
+      filter = ''; search = '';
       rows = [];
       draft = undefined;
       avatarStudentId = undefined;
@@ -353,10 +376,18 @@ async function saveStudent(payload) {
 nav.addEventListener('click', event => {
   const button = event.target.closest('[data-tab]');
   if (!button || busy) return;
-  filter = '';
+  filter = ''; search = '';
   status();
   void openTab(button.dataset.tab);
   window.scrollTo(0, 0);
+});
+root.addEventListener('input', event => {
+  if(event.target.id !== 'clip-search') return;
+  search=event.target.value;
+  const position=event.target.selectionStart;
+  renderFeed();
+  const input=document.querySelector('#clip-search'); input?.focus();
+  try{input.setSelectionRange(position,position);}catch{}
 });
 root.addEventListener('change', event => {
   if (event.target.id !== 'filter') return;
@@ -366,6 +397,7 @@ root.addEventListener('change', event => {
 root.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.type === 'submit' && button.form || busy) return;
+  if (button.hasAttribute('data-reaction-picker')) { const picker=button.nextElementSibling; const opening=picker.hidden; root.querySelectorAll('.reaction-picker').forEach(p=>{p.hidden=true;p.previousElementSibling.setAttribute('aria-expanded','false');}); picker.hidden=!opening;button.setAttribute('aria-expanded',String(opening));return; }
   if (button.dataset.consent) { void run(button,async()=>{const granted=button.dataset.granted==='true'; if(granted && !window.confirm('Confirm that MMA has independently verified and recorded the guardian’s permission for this student to upload and share videos within MMA.')) return; await api('/v1/admin/members/'+encodeURIComponent(button.dataset.consent)+'/consent',{granted}); await openTab('admin');}); return; }
   if (button.hasAttribute('data-feed-toggle')) { if(feedVideo && button.closest('.clip')===activeCard) { if(feedVideo.paused) void feedVideo.play().catch(()=>{}); else feedVideo.pause(); } return; }
   if (button.hasAttribute('data-feed-sound')) { if(feedVideo && button.closest('.clip')===activeCard) { feedMuted=!feedVideo.muted; feedVideo.muted=feedMuted; button.textContent=feedMuted?'Sound off':'Sound on'; button.setAttribute('aria-label',feedMuted?'Turn sound on':'Mute sound'); if(feedVideo.paused) void feedVideo.play().catch(()=>{}); } return; }
@@ -409,10 +441,19 @@ root.addEventListener('click', event => {
       await openTab('admin');
     } else if (reactionClip) {
       const item = rows.find(row => row.id === reactionClip);
-      const { value } = await api('/v1/clips/' + encodeURIComponent(reactionClip) + '/reaction', {
+      const { value, reactionCounts, viewCount } = await api('/v1/clips/' + encodeURIComponent(reactionClip) + '/reaction', {
         value: item.reaction === reaction ? null : reaction,
       });
       item.reaction = value;
+      item.reactionCounts = reactionCounts || item.reactionCounts || {};
+      const card = button.closest('.clip');
+      card.querySelector('.reaction-summary').innerHTML = reactionSummary(item.reactionCounts);
+      if(viewCount !== undefined) { item.viewCount=viewCount; card.querySelector('[data-view-count]').textContent=formatViews(viewCount); }
+      const picker=button.closest('.reaction-picker');
+      const trigger=picker.previousElementSibling;
+      trigger.querySelector('span').textContent=value?reactionIcons[reactions.indexOf(value)]:'♡';
+      trigger.querySelector('small').textContent=value||'React';
+      picker.hidden=true;trigger.setAttribute('aria-expanded','false');
       for (const control of button.parentElement.querySelectorAll('[data-reaction]')) {
         const selected = control.dataset.reaction === value;
         control.setAttribute('aria-pressed', selected);
@@ -429,7 +470,9 @@ root.addEventListener('click', event => {
         video.replaceWith(button);
         status('The video link could not load. Try loading the video again.');
       }, { once: true });
+      const card=button.closest('.social-clip');
       button.replaceWith(video);
+      if(card) recordView(video,card,play);
       for (const other of root.querySelectorAll('video')) if (other !== video) other.pause();
       video.addEventListener('play', () => { for (const other of root.querySelectorAll('video')) if (other !== video) other.pause(); });
       void video.play().catch(() => {});

@@ -161,14 +161,18 @@ test('Firebase membership, profile permissions, private test uploads and moderat
   assert.equal(link.searchParams.get('X-Amz-Expires'), '60');
   assert.equal((await request('/admin/clips/' + id, adminToken, { status: 'approved' })).status, 200);
   assert.equal((await (await request('/feed', adminToken)).json())[0].id, id);
-  assert.deepEqual(await (await request('/feed', memberToken)).json(), []);
+  assert.equal((await (await request('/feed', memberToken)).json())[0].id,id);
+  assert.equal((await request('/clips/'+id+'/play',memberToken)).status,200);
+  assert.equal((await (await request('/clips/'+id+'/view',memberToken,{})).json()).viewCount,1);
+  assert.equal((await (await request('/clips/'+id+'/view',memberToken,{})).json()).viewCount,1);
+  assert.equal((await (await request('/clips/'+id+'/reaction',memberToken,{value:'Bravo'})).json()).reactionCounts.Bravo,1);
 
   const direct = 'http://' + dbHost + '/v1/projects/' + projectId + '/databases/(default)/documents/ninjaclips_members_v1/' + member.localId;
   const memberHeaders = headers(memberToken);
   assert.equal((await fetch(direct, { headers: memberHeaders })).status, 403);
   assert.equal((await fetch(direct, { method: 'PATCH', headers: memberHeaders, body: JSON.stringify({ fields: { status: { stringValue: 'approved' } } }) })).status, 403);
   assert.equal((await request('/test-clips', adminToken, {})).status, 404);
-  assert.equal((await request('/clips/example/play', memberToken)).status, 403);
+  assert.equal((await request('/clips/example/play', memberToken)).status, 404);
   assert.equal((await request(reviewPath, adminToken, { status: 'suspended' })).status, 200);
   assert.equal((await request('/feed', memberToken)).status, 403);
   assert.equal((await request('/parent/students', memberToken, { name: 'Student Ninja' })).status, 403);

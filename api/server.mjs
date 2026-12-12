@@ -336,15 +336,15 @@ export function createApi({
     const owner = (await members().doc(clip.uploadedBy).get()).data();
     return owner?.status === 'approved' && owner.uploadConsent === true;
   }
-  const canSee = async (req,clip) => clip?.testOnly === true ? req.admin && testMedia : await visibleStudentClip(clip);
+  const canSee = async (req,clip) => clip?.testOnly === true ? testMedia && (req.admin || clip.status === 'approved') : await visibleStudentClip(clip);
 
   app.get('/v1/feed', approved, async (req, res) => {
-    if (r2Status !== 'connected' || !(studentMedia || (req.admin && testMedia))) return res.json([]);
+    if (r2Status !== 'connected' || !(studentMedia || testMedia)) return res.json([]);
     const snap = await clips().where('status', '==', 'approved').limit(50).get();
     const summaries = await Promise.all(snap.docs.map(async doc => {
       if (!await canSee(req,doc.data())) return null;
       const saved = await doc.ref.collection('reactions').doc(req.user.uid).get();
-      return { ...testClipSummary(doc), reaction: saved.data()?.value ?? null };
+      return { ...testClipSummary(doc), ...await clipStats(doc.ref,doc.data()), reaction: saved.data()?.value ?? null };
     }));
     res.json(summaries.filter(Boolean));
   });
@@ -464,6 +464,25 @@ export function createApi({
     res.json({ ok: true });
   });
 
+  async function clipStats(ref, data) {
+    const counts = await Promise.all(reactions.map(value => ref.collection('reactions').where('value','==',value).count().get()));
+    return { reactionCounts: Object.fromEntries(reactions.map((value,i)=>[value,counts[i].data().count])), viewCount: Number(data.viewCount)||0 };
+  }
+  app.post('/v1/clips/:id/view', approved, async (req,res) => {
+    const {ref,clip} = await getClip(req.params.id);
+    if (r2Status !== 'connected' || !await canSee(req,clip) || clip.status !== 'approved') throw fail(404,'Clip unavailable.');
+    const viewer = ref.collection('views').doc(req.user.uid);
+    const viewCount = await db.runTransaction(async tx => {
+      const [current,seen] = await Promise.all([tx.get(ref),tx.get(viewer)]);
+      if (current.data()?.status !== 'approved') throw fail(404,'Clip unavailable.');
+      const total = Number(current.data().viewCount)||0;
+      if (seen.exists) return total;
+      tx.create(viewer,{createdAt:FieldValue.serverTimestamp()});
+      tx.update(ref,{viewCount:total+1});
+      return total+1;
+    });
+    res.json({viewCount});
+  });
   app.post('/v1/clips/:id/reaction', approved, async (req, res) => {
     const value = req.body?.value;
     if (value !== null && !reactions.includes(value)) throw fail(400, 'Invalid musical reaction.');
@@ -475,7 +494,7 @@ export function createApi({
       if (value === null) transaction.delete(reaction);
       else transaction.set(reaction, { value });
     });
-    res.json({ value });
+    res.json({ value, ...await clipStats(ref,(await ref.get()).data()) });
   });
 
   app.get('/v1/clips/:id/play', approved, async (req, res) => {
