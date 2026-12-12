@@ -333,7 +333,7 @@ async function connect() {
       import('https://www.gstatic.com/firebasejs/12.10.0/firebase-auth.js'),
     ]);
     const auth = authSdk.getAuth(appSdk.initializeApp(config));
-    await authSdk.setPersistence(auth, authSdk.browserSessionPersistence);
+    await authSdk.setPersistence(auth, authSdk.browserLocalPersistence);
     firebase = {
       login: () => authSdk.signInWithPopup(auth, new authSdk.GoogleAuthProvider()),
       logout: () => authSdk.signOut(auth),
