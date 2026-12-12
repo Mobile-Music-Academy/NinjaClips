@@ -338,13 +338,30 @@ export function createApi({
   }
   const canSee = async (req,clip) => clip?.testOnly === true ? testMedia && (req.admin || clip.status === 'approved') : await visibleStudentClip(clip);
 
+  // Resolve current public-facing avatar and display name from the uploader's profile.
+  // Cache each lookup within a request, not across requests, so profile edits appear on refresh.
+  function clipSummarizer() {
+    const owners = new Map();
+    return async doc => {
+      const clip = doc.data();
+      const summary = testClipSummary(doc);
+      if (validId(clip.uploadedBy)) {
+        if (!owners.has(clip.uploadedBy)) owners.set(clip.uploadedBy, members().doc(clip.uploadedBy).get().then(snap => snap.data()));
+        const owner = await owners.get(clip.uploadedBy);
+        if (typeof owner?.name === 'string' && owner.name.trim()) summary.name = owner.name;
+        summary.avatar = normalizeAvatar(owner?.avatar ?? clip.avatar);
+      } else summary.avatar = normalizeAvatar(clip.avatar);
+      return summary;
+    };
+  }
   app.get('/v1/feed', approved, async (req, res) => {
     if (r2Status !== 'connected' || !(studentMedia || testMedia)) return res.json([]);
     const snap = await clips().where('status', '==', 'approved').limit(50).get();
+    const summarize = clipSummarizer();
     const summaries = await Promise.all(snap.docs.map(async doc => {
       if (!await canSee(req,doc.data())) return null;
       const saved = await doc.ref.collection('reactions').doc(req.user.uid).get();
-      return { ...testClipSummary(doc), ...await clipStats(doc.ref,doc.data()), reaction: saved.data()?.value ?? null };
+      return { ...await summarize(doc), ...await clipStats(doc.ref,doc.data()), reaction: saved.data()?.value ?? null };
     }));
     res.json(summaries.filter(Boolean));
   });
@@ -366,7 +383,7 @@ export function createApi({
       const key = `test/${randomUUID()}.mp4`;
       const ref = clips().doc();
       await ref.create({
-        key, name: 'Admin test', caption, instrument, category: 'Test clip', status: 'uploading',
+        key, name: req.member?.name || 'Music Ninja', avatar: normalizeAvatar(req.member?.avatar), caption, instrument, category: 'Test clip', status: 'uploading',
         testOnly: true, duration, uploadedBy: req.user.uid, createdAt: FieldValue.serverTimestamp(),
       });
       try {
@@ -438,7 +455,8 @@ export function createApi({
   app.get('/v1/admin/clips', admin, async (_req, res) => {
     if ((!testMedia && !studentMedia) || r2Status !== 'connected') return res.json([]);
     const snap = await clips().where('status', '==', 'pending').limit(100).get();
-    const visible = await Promise.all(snap.docs.map(async doc => await canSee(_req,doc.data()) ? testClipSummary(doc) : null));
+    const summarize = clipSummarizer();
+    const visible = await Promise.all(snap.docs.map(async doc => await canSee(_req,doc.data()) ? await summarize(doc) : null));
     res.json(visible.filter(Boolean));
   });
 

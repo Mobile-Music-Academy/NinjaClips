@@ -157,7 +157,7 @@ function recordView(video, card, id) {
 function clipCard(clip, review) {
   const id = escape(clip.id);
   const symbols = ['👏','★','↗','♫'];
-  const avatar = clip.avatar ? '<img src="'+escape(avatarImage(clip.avatar))+'" alt="">' : '<span aria-hidden="true">'+escape((clip.name||'N').slice(0,1).toUpperCase())+'</span>';
+  const avatar = '<img src="'+escape(avatarImage(normalizeAvatar(clip.avatar)))+'" alt="Profile avatar">';
   return `<article class="clip ${review?'review-clip':'social-clip'}">
     <div class="video-slot"><button data-play="${id}" class="play-video" aria-label="Play clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg><span>Play video</span></button></div>
     <div class="clip-info"><div class="creator"><div class="creator-avatar">${avatar}</div><div><strong>${escape(clip.name)}</strong><div class="clip-tags"><span>${escape(clip.instrument)}</span><span>${escape(clip.category)}</span></div></div></div>

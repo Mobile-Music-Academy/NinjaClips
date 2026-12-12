@@ -144,6 +144,7 @@ test('Firebase membership, profile permissions, private test uploads and moderat
   assert.equal((await upload(adminToken, Buffer.from('fake mp4'))).status, 415);
   assert.equal((await upload(adminToken, fixture(61))).status, 422);
   assert.equal(objects.size, 0);
+  assert.equal((await request('/profile',adminToken,{name:'MMA Ninja',avatar:{hairstyle:'Curly'}})).status,200);
   const submitted = await upload(adminToken, shortClip);
   assert.equal(submitted.status, 201, submitted.ok ? undefined : await submitted.clone().text());
   const { id } = await submitted.json();
@@ -152,6 +153,8 @@ test('Firebase membership, profile permissions, private test uploads and moderat
   const [pending] = await (await request('/admin/clips', adminToken)).json();
   assert.equal(pending.id, id);
   assert.equal(pending.status, 'pending');
+  assert.equal(pending.name,'MMA Ninja');
+  assert.equal(pending.avatar.hairstyle,'Curly');
   assert.equal(pending.key, undefined);
   assert.deepEqual(await (await request('/feed', adminToken)).json(), []);
   assert.equal((await request('/clips/' + id + '/play', memberToken)).status, 403);
@@ -162,6 +165,10 @@ test('Firebase membership, profile permissions, private test uploads and moderat
   assert.equal((await request('/admin/clips/' + id, adminToken, { status: 'approved' })).status, 200);
   assert.equal((await (await request('/feed', adminToken)).json())[0].id, id);
   assert.equal((await (await request('/feed', memberToken)).json())[0].id,id);
+  assert.equal((await request('/profile',adminToken,{name:'Updated MMA Ninja',avatar:{hairstyle:'Curly'}})).status,200);
+  const sharedClip=(await (await request('/feed',memberToken)).json())[0];
+  assert.equal(sharedClip.name,'Updated MMA Ninja');
+  assert.equal(sharedClip.avatar.hairstyle,'Curly');
   assert.equal((await request('/clips/'+id+'/play',memberToken)).status,200);
   assert.equal((await (await request('/clips/'+id+'/view',memberToken,{})).json()).viewCount,1);
   assert.equal((await (await request('/clips/'+id+'/view',memberToken,{})).json()).viewCount,1);
