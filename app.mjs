@@ -46,16 +46,36 @@ function profile() {
   return { name: account?.member?.name || 'Music Ninja', avatar: normalizeAvatar(account?.member?.avatar) };
 }
 
+const backButton=document.querySelector('#app-back');
+let routeEpoch=0,routeDepth=0;
+const snapshot=()=>({tab,reviewTab,filter,search,avatarStudentId,draft:tab==='avatar'?draft:undefined});
+function resetRoutes(){routeEpoch++;routeDepth=0;history.replaceState({nc:true,epoch:routeEpoch,depth:0,route:{tab:'feed',reviewTab:'users',filter:'',search:''}},'',location.href);}
+function syncBack(){backButton.hidden=!(account?.admin||account?.member?.status==='approved')||(routeDepth===0&&tab==='feed');}
+function navigate(next,nextReview=reviewTab){
+ if(next===tab&&(next!=='admin'||nextReview===reviewTab))return;
+ history.replaceState({nc:true,epoch:routeEpoch,depth:routeDepth,route:snapshot()},'',location.href);
+ routeDepth++;
+ history.pushState({nc:true,epoch:routeEpoch,depth:routeDepth,route:{tab:next,reviewTab:nextReview,filter:'',search:'',avatarStudentId:next==='avatar'?avatarStudentId:undefined,draft:next==='avatar'?draft:undefined}},'',location.href);
+ reviewTab=nextReview;filter='';search='';status();void openTab(next);window.scrollTo(0,0);syncBack();
+}
+function goBack(){if(routeDepth>0)history.back();else if(tab!=='feed')void openTab('feed');}
+backButton.addEventListener('click',goBack);
+window.addEventListener('popstate',event=>{
+ const state=event.state;if(!state?.nc||state.epoch!==routeEpoch||!(account?.admin||account?.member?.status==='approved'))return;
+ const route=state.route;routeDepth=state.depth;reviewTab=route.reviewTab||'users';filter=route.filter||'';search=route.search||'';avatarStudentId=route.avatarStudentId;draft=route.draft;
+ status();void openTab(route.tab==='admin'&&!account.admin?'feed':route.tab);window.scrollTo(0,0);syncBack();
+});
 function render() {
   stopFeed();
   const hasAccess = account?.admin || account?.member?.status === 'approved';
   nav.hidden = !hasAccess;
+  syncBack();
   document.body.dataset.screen = !hasAccess ? 'auth' : tab;
   for (const button of nav.querySelectorAll('button')) {
     button.hidden = button.dataset.tab === 'admin' && !account?.admin;
-    if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
+    if (button.dataset.tab === (tab==='avatar'?'profile':tab)) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
-    button.classList.toggle('active', button.dataset.tab === tab);
+    button.classList.toggle('active', button.dataset.tab === (tab==='avatar'?'profile':tab));
   }
 
   if (loading) {
@@ -113,8 +133,9 @@ function studentProfiles() {
 
 const reactionIcons = ['👏','★','↗','♫'];
 const formatCount = n => new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}).format(Number(n)||0);
-const formatViews = n => formatCount(n)+' '+(Number(n)===1?'view':'views');
-function reactionSummary(counts={}) {
+const formatViews = n => n == null ? 'Views unavailable' : formatCount(n)+' '+(Number(n)===1?'view':'views');
+function reactionSummary(counts) {
+  if(!counts) return '<span>Reactions unavailable</span>';
   const values = reactions.filter(r=>Number(counts[r])>0);
   const total = values.reduce((n,r)=>n+Number(counts[r]),0);
   return '<span class="reaction-icons">'+values.map(r=>'<span title="'+r+': '+Number(counts[r])+'">'+reactionIcons[reactions.indexOf(r)]+'</span>').join('')+'</span><span>'+formatCount(total)+' '+(total===1?'reaction':'reactions')+'</span>';
@@ -126,6 +147,7 @@ function recordView(video, card, id) {
     pending=true;
     try {
       const result=await api('/v1/clips/'+encodeURIComponent(id)+'/view',{});
+      if(result.viewCount==null)return;
       sent=true;
       const item=rows.find(r=>r.id===id);if(item)item.viewCount=result.viewCount;
       const label=card.querySelector('[data-view-count]');if(label)label.textContent=formatViews(result.viewCount);
@@ -319,6 +341,7 @@ async function connect() {
     authSdk.onAuthStateChanged(auth, currentUser => {
       user = currentUser;
       tab = 'feed';
+      resetRoutes();
       filter = ''; search = '';
       rows = [];
       draft = undefined;
@@ -358,8 +381,7 @@ async function saveProfile(updates) {
   const updated = await api('/v1/profile', { ...profile(), ...updates });
   if (currentAccount !== account) return;
   account.member = { ...account.member, ...updated };
-  tab = 'profile';
-  render();
+  if(tab==='avatar')goBack();else{tab='profile';render();}
   status('Profile saved.');
 }
 
@@ -368,18 +390,14 @@ async function saveStudent(payload) {
   const { students } = await api('/v1/parent/students', payload);
   if (currentAccount !== account) return;
   account.member.students = students;
-  tab = 'profile';
-  render();
+  if(tab==='avatar')goBack();else{tab='profile';render();}
   status(payload.remove ? 'Student profile removed.' : 'Student profile saved.');
 }
 
 nav.addEventListener('click', event => {
   const button = event.target.closest('[data-tab]');
   if (!button || busy) return;
-  filter = ''; search = '';
-  status();
-  void openTab(button.dataset.tab);
-  window.scrollTo(0, 0);
+  navigate(button.dataset.tab);
 });
 root.addEventListener('input', event => {
   if(event.target.id !== 'clip-search') return;
@@ -414,14 +432,14 @@ root.addEventListener('click', event => {
     else if (button.id === 'edit-avatar') {
       avatarStudentId = undefined;
       draft = profile().avatar;
-      await openTab('avatar');
+      navigate('avatar');
     } else if (studentAvatar) {
       avatarStudentId = studentAvatar;
       draft = normalizeAvatar(account.member.students.find(student => student.id === studentAvatar)?.avatar);
-      await openTab('avatar');
+      navigate('avatar');
     } else if (removeStudent) {
       if (window.confirm('Remove this student profile?')) await saveStudent({ id: removeStudent, remove: true });
-    } else if (button.id === 'avatar-back') await openTab('profile');
+    } else if (button.id === 'avatar-back') goBack();
     else if (button.id === 'avatar-save') {
       if (avatarStudentId) {
         const student = account.member.students.find(student => student.id === avatarStudentId);
@@ -434,8 +452,7 @@ root.addEventListener('click', event => {
       else draft = normalizeAvatar({ ...draft, [avatarKey]: avatarValue });
       render();
     } else if (review) {
-      reviewTab = review;
-      await openTab('admin');
+      navigate('admin',review);
     } else if (member || clip) {
       await api(`/v1/admin/${member ? 'members' : 'clips'}/${encodeURIComponent(member || clip)}`, { status: decision });
       await openTab('admin');
@@ -445,7 +462,7 @@ root.addEventListener('click', event => {
         value: item.reaction === reaction ? null : reaction,
       });
       item.reaction = value;
-      item.reactionCounts = reactionCounts || item.reactionCounts || {};
+      item.reactionCounts = reactionCounts || item.reactionCounts;
       const card = button.closest('.clip');
       card.querySelector('.reaction-summary').innerHTML = reactionSummary(item.reactionCounts);
       if(viewCount !== undefined) { item.viewCount=viewCount; card.querySelector('[data-view-count]').textContent=formatViews(viewCount); }
