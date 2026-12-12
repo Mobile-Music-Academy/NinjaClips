@@ -106,7 +106,7 @@ function render() {
     root.innerHTML = `<section class="card profile-card"><div class="profile-cover"></div><div class="profile-identity"><button type="button" id="edit-avatar" class="avatar-trigger" aria-label="Edit your avatar" title="Edit your avatar"><img class="profile-avatar" src="${escape(avatarImage(avatar))}" alt="Ninja avatar"></button>
       <h1>${escape(name)}</h1><p class="muted">MMA ${escape(account?.member?.requestedRole || (account?.admin ? "administrator" : "member"))}</p></div>
       <form id="profile-form"><label>Display name<input name="name" maxlength="30" required value="${escape(name)}"></label><button>Save name</button></form>
-      <p><button id="sign-out" class="secondary">Sign out</button></p></section>` + studentProfiles();
+      <div class="profile-app-actions"><button type="button" id="profile-install" class="secondary">Install NinjaClips</button><button id="sign-out" class="secondary">Sign out</button></div></section>` + studentProfiles();
   } else if (tab === 'upload') {
     root.innerHTML = '<section class="feed-heading"><div class="eyebrow">SHARE YOUR MUSIC</div><h1>Upload a clip</h1><p>Submit a performance for review.</p></section>' + (account?.admin ? testUploadForm() : account?.studentUploadsEnabled ? studentUploadForm() : '<section class="card empty feed-empty"><h2>Uploads are not open yet</h2><p>Ask MMA to record guardian consent and enable your student upload permission.</p></section>');
   } else if (tab === 'admin') {
@@ -415,6 +415,7 @@ root.addEventListener('change', event => {
 root.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.type === 'submit' && button.form || busy) return;
+  if (button.id === 'profile-install') return;
   if (button.hasAttribute('data-reaction-picker')) { const picker=button.nextElementSibling; const opening=picker.hidden; root.querySelectorAll('.reaction-picker').forEach(p=>{p.hidden=true;p.previousElementSibling.setAttribute('aria-expanded','false');}); picker.hidden=!opening;button.setAttribute('aria-expanded',String(opening));return; }
   if (button.dataset.consent) { void run(button,async()=>{const granted=button.dataset.granted==='true'; if(granted && !window.confirm('Confirm that MMA has independently verified and recorded the guardian’s permission for this student to upload and share videos within MMA.')) return; await api('/v1/admin/members/'+encodeURIComponent(button.dataset.consent)+'/consent',{granted}); await openTab('admin');}); return; }
   if (button.hasAttribute('data-feed-toggle')) { if(feedVideo && button.closest('.clip')===activeCard) { if(feedVideo.paused) void feedVideo.play().catch(()=>{}); else feedVideo.pause(); } return; }

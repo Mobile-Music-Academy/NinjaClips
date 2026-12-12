@@ -5,7 +5,7 @@
  if(!button||!dialog)return;
  const action=document.getElementById('install-confirm');
  const message=document.getElementById('install-description');
- const ios=/iPad|iPhone|iPod/.test(navigator.userAgent);
+ const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
  const android=/Android/.test(navigator.userAgent);
  const standalone=()=>window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
  const read=key=>{try{return localStorage.getItem(key)}catch{return null}};
@@ -13,15 +13,15 @@
  let deferred=null,shown=false,installed=standalone(),timer=null;
  const dismissedKey='ninjaclips-install-dismissed-at';
  function update(){
-  button.hidden=installed||standalone();
-  message.textContent=deferred
+  button.hidden=false;
+  const label=button.querySelector('span');if(label)label.textContent=standalone()||installed?'Installed':'Install';
+  message.textContent=standalone()||installed?'NinjaClips is already installed on this device.':deferred
    ?'Keep your music a tap away. Install NinjaClips on your home screen.'
    :ios?'In Safari, tap Share, then Add to Home Screen.'
    :android?'In Chrome, tap the three-dot menu (⋮), then Add to Home screen, then Install.':'Open your browser menu and look for Install NinjaClips or Install this site as an app.';
-  action.textContent=deferred?'Install':'Got it';
+  action.textContent=deferred&&!standalone()&&!installed?'Install':'Got it';
  }
  function open(){
-  if(installed||standalone())return;
   update();
   if(!dialog.open){dialog.showModal();shown=true}
  }
@@ -41,10 +41,11 @@
   dialog.close();
  }
  button.addEventListener('click',open);
+ document.addEventListener('click',event=>{if(event.target.closest('#profile-install'))open();});
  document.getElementById('install-later').addEventListener('click',dismiss);
  dialog.addEventListener('cancel',()=>write(dismissedKey,String(Date.now())));
  action.addEventListener('click',async()=>{
-  if(!deferred){dismiss();return}
+  if(!deferred||standalone()||installed){dismiss();return}
   const prompt=deferred;deferred=null;dialog.close();
   try{
    await prompt.prompt();
