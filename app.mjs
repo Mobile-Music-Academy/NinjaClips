@@ -47,6 +47,7 @@ function profile() {
 }
 
 function render() {
+  stopFeed();
   const hasAccess = account?.admin || account?.member?.status === 'approved';
   nav.hidden = !hasAccess;
   document.body.dataset.screen = !hasAccess ? 'auth' : tab;
@@ -122,12 +123,76 @@ function clipCard(clip, review) {
 }
 
 function renderFeed() {
+  stopFeed();
   const explore = tab === 'explore';
   const visible = rows.filter(clip => !explore || !filter || clip.instrument === filter);
   root.innerHTML = (explore ? `<section class="feed-heading"><div class="eyebrow">DISCOVER MUSIC</div><h1>Explore</h1><label>Instrument<select id="filter"><option value="">All instruments</option>${explorerInstruments.map(value => `<option>${value}</option>`).join('')}</select></label></section>` : '<section class="feed-heading"><div class="eyebrow">MMA COMMUNITY</div><h1>Community feed</h1><p>Music, progress and performances.</p></section>') +
     (visible.length ? '<div class="feed-list">'+visible.map(clip => clipCard(clip, false)).join('')+'</div>' : '<section class="card empty feed-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8 6 4-6 4z"/></svg></div><h2>No clips to show yet</h2><p>Approved performances will appear here. Student uploads are currently closed.</p></section>');
   if (explore) document.querySelector('#filter').value = filter;
+  else if (visible.length) startFeed();
 }
+
+// Only the visible feed clip holds a playback URL or loads video data.
+let feedObserver, feedSession = 0, activeCard, feedMuted = true, feedVideo;
+function stopFeed() {
+  feedSession++;
+  feedObserver?.disconnect();
+  feedObserver = undefined;
+  if (feedVideo) { feedVideo.pause(); feedVideo.removeAttribute('src'); feedVideo.load(); feedVideo = undefined; }
+  activeCard = undefined;
+  document.body.classList.remove('immersive-feed');
+}
+function startFeed() {
+  const list = root.querySelector('.feed-list');
+  if (!list) return;
+  document.body.classList.add('immersive-feed');
+  const cards = [...list.querySelectorAll('.social-clip')];
+  const ratios = new Map();
+  for (const card of cards) {
+    const button = card.querySelector('[data-play]');
+    card.dataset.feedId = button.dataset.play;
+    card.querySelector('.video-slot').innerHTML = '<div class="feed-placeholder">Swipe to explore</div>';
+    card.insertAdjacentHTML('beforeend','<div class="feed-tools"><button type="button" data-feed-toggle aria-label="Pause video">Ⅱ</button><button type="button" data-feed-sound aria-label="Turn sound on">Sound off</button></div>');
+  }
+  async function activate(card) {
+    if (!card || card === activeCard || tab !== 'feed' || document.hidden) return;
+    const seq = ++feedSession;
+    if (feedVideo) { feedVideo.pause(); feedVideo.removeAttribute('src'); feedVideo.load(); feedVideo.remove(); feedVideo = undefined; }
+    if (activeCard) activeCard.querySelector('.video-slot').innerHTML = '<div class="feed-placeholder">Swipe to explore</div>';
+    activeCard = card;
+    const slot = card.querySelector('.video-slot');
+    slot.textContent = 'Loading video…';
+    try {
+      const data = await api('/v1/clips/' + encodeURIComponent(card.dataset.feedId) + '/play');
+      if (seq !== feedSession || !card.isConnected || tab !== 'feed') return;
+      const video = document.createElement('video');
+      video.playsInline = true; video.loop = true; video.muted = feedMuted; video.preload = 'auto';
+      video.setAttribute('playsinline',''); video.src = data.url;
+      feedVideo = video;
+      slot.replaceChildren(video);
+      const toggle = card.querySelector('[data-feed-toggle]');
+      const sound = card.querySelector('[data-feed-sound]');
+      const sync = () => { toggle.textContent = video.paused ? '▶' : 'Ⅱ'; toggle.setAttribute('aria-label',video.paused?'Play video':'Pause video'); sound.textContent = video.muted?'Sound off':'Sound on'; sound.setAttribute('aria-label',video.muted?'Turn sound on':'Mute sound'); };
+      video.addEventListener('play',sync); video.addEventListener('pause',sync);
+      video.addEventListener('error',() => { if(seq===feedSession){slot.textContent='Video unavailable. Tap to retry.'; activeCard=undefined;} });
+      slot.onclick = () => { if (!feedVideo || activeCard !== card) { void activate(card); return; } if(video.paused) void video.play().catch(()=>{}); else video.pause(); };
+      sync();
+      if (!document.hidden) await video.play().catch(async()=>{ if(seq!==feedSession)return; video.muted=true; feedMuted=true; sync(); await video.play().catch(()=>{}); });
+    } catch { if(seq===feedSession){slot.textContent='Video unavailable. Tap to retry.';activeCard=undefined;slot.onclick=()=>void activate(card);} }
+  }
+  feedObserver = new IntersectionObserver(entries => {
+    for(const entry of entries) ratios.set(entry.target,entry.intersectionRatio);
+    const best = cards.reduce((a,b)=>(ratios.get(b)||0)>(ratios.get(a)||0)?b:a,cards[0]);
+    if((ratios.get(best)||0)>=0.55) void activate(best);
+    else if(feedVideo) feedVideo.pause();
+  },{root:list,threshold:[0,.25,.55,.75,1]});
+  cards.forEach(card=>feedObserver.observe(card));
+  list.scrollTop=0;
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden) feedVideo?.pause();
+  else if(tab==='feed' && activeCard && feedVideo) void feedVideo.play().catch(()=>{});
+});
 
 function testUploadForm() {
   if (!account?.testUploadsEnabled) {
@@ -169,6 +234,7 @@ function renderReview() {
 }
 
 async function openTab(nextTab) {
+  stopFeed();
   const version = ++viewVersion;
   tab = nextTab;
   rows = [];
@@ -297,6 +363,8 @@ root.addEventListener('change', event => {
 root.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.type === 'submit' && button.form || busy) return;
+  if (button.hasAttribute('data-feed-toggle')) { if(feedVideo && button.closest('.clip')===activeCard) { if(feedVideo.paused) void feedVideo.play().catch(()=>{}); else feedVideo.pause(); } return; }
+  if (button.hasAttribute('data-feed-sound')) { if(feedVideo && button.closest('.clip')===activeCard) { feedMuted=!feedVideo.muted; feedVideo.muted=feedMuted; button.textContent=feedMuted?'Sound off':'Sound on'; button.setAttribute('aria-label',feedMuted?'Turn sound on':'Mute sound'); if(feedVideo.paused) void feedVideo.play().catch(()=>{}); } return; }
   const { review, member, clip, decision, play, reaction, reactionClip,
     avatarKey, avatarValue, studentAvatar, removeStudent } = button.dataset;
   void run(button, async () => {
