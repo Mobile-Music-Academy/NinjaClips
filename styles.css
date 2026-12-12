@@ -21,3 +21,6 @@ nav{z-index:21;background:rgba(255,255,255,.98);border:1px solid var(--line);box
 @media(min-width:760px){nav{left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:min(580px,95vw);border-radius:22px;padding:8px;box-shadow:0 8px 32px #153a4017}nav button{height:58px}.video-slot{max-height:560px}.video-slot video{max-height:560px}}
 @media(max-width:420px){header{height:67px;padding:0 14px}.brand img{width:49px;height:49px}.brand strong{font-size:21px}.community-label{font-size:10px;padding:6px 8px}main{padding:84px 12px 95px}.clip-info{padding:13px}.reaction-bar button small{font-size:9px}}
 @media(prefers-reduced-motion:no-preference){button{transition:background .15s,color .15s,box-shadow .15s}}
+
+/* Direct avatar editing and prominent upload tab */
+button.avatar-trigger{display:inline-grid;place-items:center;background:transparent;padding:0;min-height:0;border:0;border-radius:50%;line-height:0;cursor:pointer}button.avatar-trigger:hover{box-shadow:0 0 0 3px #47bfc35c}button.avatar-trigger:focus-visible{outline:3px solid #229da1;outline-offset:4px}.avatar-trigger img{display:block}.student-avatar-trigger{margin-bottom:4px}nav button[data-tab="upload"] svg{background:#044e65;color:#fff;border-radius:9px;padding:4px;width:31px;height:31px;stroke-width:1.9}nav button[data-tab="upload"]{gap:1px}

@@ -82,10 +82,12 @@ function render() {
     root.innerHTML = avatarStudioView(draft).replace('Your avatar is saved to your NinjaTrax profile.', 'Your avatar is saved to your NinjaClips profile.');
   } else if (tab === 'profile') {
     const { name, avatar } = profile();
-    root.innerHTML = `<section class="card profile-card"><div class="profile-cover"></div><div class="profile-identity"><img class="profile-avatar" src="${escape(avatarImage(avatar))}" alt="Ninja avatar">
-      <h1>${escape(name)}</h1><p class="muted">MMA ${escape(account?.member?.requestedRole || (account?.admin ? "administrator" : "member"))}</p><button id="edit-avatar" class="secondary">Edit avatar</button></div>
+    root.innerHTML = `<section class="card profile-card"><div class="profile-cover"></div><div class="profile-identity"><button type="button" id="edit-avatar" class="avatar-trigger" aria-label="Edit your avatar" title="Edit your avatar"><img class="profile-avatar" src="${escape(avatarImage(avatar))}" alt="Ninja avatar"></button>
+      <h1>${escape(name)}</h1><p class="muted">MMA ${escape(account?.member?.requestedRole || (account?.admin ? "administrator" : "member"))}</p></div>
       <form id="profile-form"><label>Display name<input name="name" maxlength="30" required value="${escape(name)}"></label><button>Save name</button></form>
       <p><button id="sign-out" class="secondary">Sign out</button></p></section>` + studentProfiles();
+  } else if (tab === 'upload') {
+    root.innerHTML = '<section class="feed-heading"><div class="eyebrow">SHARE YOUR MUSIC</div><h1>Upload a clip</h1><p>Submit a performance for review.</p></section>' + (account?.admin ? testUploadForm() : '<section class="card empty feed-empty"><h2>Uploads are not open yet</h2><p>Student and member uploads will be available once consent and video safety checks are ready.</p></section>');
   } else if (tab === 'admin') {
     renderReview();
   } else {
@@ -98,10 +100,10 @@ function studentProfiles() {
   if (member?.status !== 'approved' || member.requestedRole !== 'parent') return '';
   return `<section class="card"><h2>Student profiles</h2>${(member.students ?? []).map(student => `
     <form class="student-form" data-student="${escape(student.id)}">
-      <img class="avatar" src="${escape(avatarImage(student.avatar))}" alt="">
+      <button type="button" class="avatar-trigger student-avatar-trigger" data-student-avatar="${escape(student.id)}" aria-label="Edit student avatar" title="Edit student avatar"><img class="avatar" src="${escape(avatarImage(student.avatar))}" alt="Student avatar"></button>
       <label>Ninja display name<input name="name" maxlength="30" required value="${escape(student.name)}"></label>
       <div class="row"><button>Save name</button>
-      <button type="button" class="secondary" data-student-avatar="${escape(student.id)}">Edit avatar</button>
+      
       <button type="button" class="danger" data-remove-student="${escape(student.id)}">Remove</button></div>
     </form>`).join('')}
     ${(member.students?.length ?? 0) < 10 ? `<form class="student-form"><label>New student’s Ninja display name
@@ -131,7 +133,7 @@ function testUploadForm() {
   if (!account?.testUploadsEnabled) {
     return `<section class="card"><h2>Upload a test clip</h2>
       <p>Test uploads are unavailable until the API connects to private R2 storage. Use Refresh to check again.</p>
-      <button type="button" disabled>Upload for review</button></section>`;
+      <div class="row"><button type="button" disabled>Upload for review</button><button type="button" id="refresh" class="secondary">Refresh</button></div></section>`;
   }
   return `<section class="card"><h2>Upload a test clip</h2>
     <p>Use a test clip with no student footage or identifying details. MP4 (H.264), up to 60 seconds and 12 MB.</p>
@@ -162,7 +164,7 @@ function renderReview() {
           data-member="${escape(member.id)}" data-decision="${decision}">
           ${{ approved: 'Approve', rejected: 'Reject', suspended: 'Suspend' }[decision]}</button>`).join('')}</div></section>`;
     }).join('') || '<section class="card">No membership requests yet.</section>'
-    : testUploadForm() + (rows.map(clip => clipCard(clip, true)).join('') ||
+    : (rows.map(clip => clipCard(clip, true)).join('') ||
       '<section class="card">No test clips awaiting review.</section>'));
 }
 
@@ -170,7 +172,7 @@ async function openTab(nextTab) {
   const version = ++viewVersion;
   tab = nextTab;
   rows = [];
-  if (tab === 'avatar' || tab === 'profile') return render();
+  if (tab === 'avatar' || tab === 'profile' || tab === 'upload') return render();
   root.innerHTML = '<section class="card" role="status">Loading…</section>';
   const path = tab === 'admin' ? (reviewTab === 'users' ? '/v1/admin/members' : '/v1/admin/clips') : '/v1/feed';
   try {
@@ -376,6 +378,7 @@ root.addEventListener('submit', event => {
       await api('/v1/admin/test-clips', video, {
         caption: fields.get('caption'), instrument: fields.get('instrument'), testOnly: true,
       });
+      reviewTab = 'clips';
       await openTab('admin');
       status('Test clip uploaded for review.');
     } else if (form.id === 'profile-form') await saveProfile({ name: fields.get('name') });
